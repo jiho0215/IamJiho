@@ -7,9 +7,8 @@ unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS DEVFW_SESSION_ID DEVFW_CONFIG DEVFW
 for v in $(compgen -e | grep -E '^GIT_CONFIG_(KEY|VALUE)_'); do unset "$v"; done
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_fixture.sh"
 export GH_MODE=ok
-# PP_UNTIL=<row> (mutation runs only): stop with the verdict right after that row reports. Unset = every row.
-ok() { echo "ok $1"; [ "${1%% *}" != "${PP_UNTIL:-}" ] || fx_done; }
-fail() { echo "FAIL: $*"; fails=$((fails + 1)); [ "${1%%:*}" != "${PP_UNTIL:-}" ] || fx_done; }
+# PP_UNTIL=<row> (mutation runs only): stop right after that row reports; the run then reads PARTIAL and exits 3.
+fx_until_knob PP_UNTIL
 
 ORIGIN="$TMP/origin.git"
 rsha() { git -C "$ORIGIN" rev-parse -q --verify "refs/$1" 2>/dev/null | tr -d '\r'; }   # rsha heads/<b> | tags/<t>

@@ -140,7 +140,9 @@ _gk_chain_target() {
 
 # _gk_chain_dir <hook-name>: GK_CHAIN_DIR = the repo's own hooks dir: from a valid chain cache entry, else resolved
 # through git (_gk_chain_resolve, which blocks when it cannot) and then cached (best effort). A refresh runs in this
-# order: stamp, watch list (_gk_cache_watch), resolve, write, recheck (_gk_cache_store). Every config file the resolver
+# order: stamp, watch list (_gk_cache_watch), resolve and the managed-remote list (gk_managed_remotes), write, recheck
+# (_gk_cache_store); nothing is cached when the command scope names remote./include keys (the remote list would then
+# hold command-scope remotes, which the next run may not have). Every config file the resolver
 # could have read is therefore on the watch list before it reads, and the recheck after it refuses the entry when
 # any of them was edited (not older than the stamp), deleted or replaced (no longer a regular file), or created (an
 # absent one now exists) while the refresh ran.
@@ -153,9 +155,9 @@ _gk_chain_dir() {
     { printf x > "$stamp"; } 2>/dev/null || stamp=""
     GK_CACHE_TMP="$stamp"
   fi
-  [ -z "$stamp" ] || ! _gk_cache_watch || watched=1
+  [ -z "$stamp" ] || _gk_cmd_scope_touches_remotes || ! _gk_cache_watch || watched=1
   _gk_chain_resolve "$1"
-  [ "$watched" = 0 ] || _gk_cache_store "$stamp"
+  [ "$watched" = 0 ] || { gk_managed_remotes; _gk_cache_store "$stamp"; }
 }
 
 # _gk_chain_resolve <hook-name>: GK_CHAIN_DIR resolved through git (the rule described at gk_chain).
@@ -186,9 +188,10 @@ _gk_chain_resolve() {
 # --- the chain cache (speed only: a miss, or any doubt, means resolving through git again)
 # <state>/git-hooks/.chain/<name> holds what _gk_chain_resolve found for one KEY (the work tree cwd plus every env
 # var that changes which repo or which config files git reads), and the config files that decided it:
-#   devfw-chain 1
-#   key <key>
+#   devfw-chain 2
+#   key <key>      (it also holds the install dir GK_HK, which is content-addressed, so managed.tsv is part of the key)
 #   dir <resolved hooks dir>
+#   m <remote>    a remote whose raw URL is managed (gk_managed_remotes at the refresh); no m line = none is managed
 #   f <path>      a config file git read (or would read): holds while it is a regular file OLDER than this cache file
 #   a <path>      a config file git would read that did not exist: holds while it is still absent
 #   end
@@ -206,7 +209,7 @@ _gk_cache_key() {
   for v in "${GK_CACHE_KEY_VARS[@]}"; do
     if [ -n "${!v+x}" ]; then GK_CACHE_KEY+=$'\037'"$v=${!v}"; else GK_CACHE_KEY+=$'\037'"$v"; fi
   done
-  GK_CACHE_KEY+=$'\037'
+  GK_CACHE_KEY+=$'\037'"HK=${GK_HK:-}"$'\037'
   [ -n "${GK_STATE:-}" ] || return 0
   n="$PWD|${GIT_DIR-}"; n="${n//[^A-Za-z0-9._-]/_}"
   [ "${#n}" -le 100 ] || n="${n: -100}"
@@ -214,23 +217,24 @@ _gk_cache_key() {
 }
 
 # _gk_cache_load: 0 and GK_CHAIN_DIR when the cache entry for this key holds (see the format above). Builtins only.
-# On success also GK_CACHE_OK=1 and GK_CACHE_WATCHED = the entry's `f` files: every non-command config file git
+# On success also GK_CACHE_OK=1, GK_CACHE_MREMOTES = the entry's `m` remotes, and GK_CACHE_WATCHED = its `f` files: every non-command config file git
 # reads for this key (an entry is never written for a config that uses an include), which a rule's <fn>_idle may
 # scan (_gk_config_may_name).
 _gk_cache_load() {
   _gk_cache_key
-  GK_CACHE_OK=0; GK_CACHE_WATCHED=()
+  GK_CACHE_OK=0; GK_CACHE_WATCHED=(); GK_CACHE_MREMOTES=()
   local c="$GK_CACHE_FILE" line n=0 dir="" done=0
   [ -n "$c" ] && [ -f "$c" ] || return 1
   while IFS= read -r line; do
     n=$((n + 1))
     case "$n:$line" in
-      1:"devfw-chain 1") ;;
+      1:"devfw-chain 2") ;;
       2:"key $GK_CACHE_KEY") ;;
       3:"dir "?*) dir="${line#dir }" ;;
       [12]:*|3:*) return 1 ;;
       *:"f "?*) [ -f "${line#f }" ] && [ "$c" -nt "${line#f }" ] || return 1; GK_CACHE_WATCHED+=("${line#f }") ;;
       *:"a "?*) [ ! -e "${line#a }" ] && [ ! -L "${line#a }" ] || return 1 ;;
+      *:"m "?*) GK_CACHE_MREMOTES+=("${line#m }") ;;
       *:end) done=1; break ;;
       *) return 1 ;;
     esac
@@ -294,7 +298,8 @@ _gk_cache_store() {
   local stamp="$1" p tmp="$GK_CACHE_FILE.t$$"
   [[ "$GK_CHAIN_DIR" != *$'\n'* ]] || return 0
   {
-    printf 'devfw-chain 1\nkey %s\ndir %s\n' "$GK_CACHE_KEY" "$GK_CHAIN_DIR"
+    printf 'devfw-chain 2\nkey %s\ndir %s\n' "$GK_CACHE_KEY" "$GK_CHAIN_DIR"
+    [ "${#GK_MREMOTES[@]}" -eq 0 ] || printf 'm %s\n' "${GK_MREMOTES[@]}"
     [ "${#GK_WATCH_F[@]}" -eq 0 ] || printf 'f %s\n' "${GK_WATCH_F[@]}"
     [ "${#GK_WATCH_A[@]}" -eq 0 ] || printf 'a %s\n' "${GK_WATCH_A[@]}"
     printf 'end\n'
@@ -376,7 +381,7 @@ _gk_config_may_name() {
 # any other content; the caller then asks git (or, in an <fn>_idle, takes the full path).
 _gk_head_ref() {
   local gd="${GIT_DIR-}" line=""
-  GK_HEAD_REF=""
+  GK_HEAD_REF=""; GK_GITDIR=""
   if [ -z "$gd" ]; then
     gd="$PWD/.git"
     if [ -f "$gd" ]; then
@@ -386,6 +391,7 @@ _gk_head_ref() {
     fi
   fi
   case "$gd" in /*|[A-Za-z]:/*) ;; *) gd="$PWD/$gd" ;; esac
+  GK_GITDIR="$gd"
   [ -f "$gd/HEAD" ] || return 1
   line=""
   IFS= read -r line < "$gd/HEAD" || [ -n "$line" ] || return 1
@@ -396,6 +402,57 @@ _gk_head_ref() {
     *) [[ "$line" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 1 ;;
   esac
   return 0
+}
+
+# _gk_cmd_scope_touches_remotes: 0 when the command-scope config (GIT_CONFIG_PARAMETERS, GIT_CONFIG_KEY_<i>) names a
+# remote.* or include* key (any case), or GIT_CONFIG_COUNT is malformed: the cached managed-remote list may then not
+# be what git sees. Builtins only.
+_gk_cmd_scope_touches_remotes() {
+  local t="${GIT_CONFIG_PARAMETERS-}" i v
+  t="${t,,}"
+  [[ "$t" != *"remote."* && "$t" != *include* ]] || return 0
+  if [ -n "${GIT_CONFIG_COUNT-}" ]; then
+    [[ "$GIT_CONFIG_COUNT" =~ ^[0-9]{1,4}$ ]] || return 0
+    for ((i = 0; i < GIT_CONFIG_COUNT; i++)); do
+      v="GIT_CONFIG_KEY_$i"; t="${!v-}"; t="${t,,}"
+      [[ "$t" != remote.* && "$t" != include* ]] || return 0
+    done
+  fi
+  return 1
+}
+
+# _gk_t_evidence_fast <branch>: 0 only when the claim evidence for the local branch t/<n>-<slug> is PROVEN without a
+# fork: the name is a lowercase bin/claim name, and some remote of the valid chain-cache entry's managed list
+# (GK_CACHE_MREMOTES) has refs/remotes/<r>/<branch>, as a loose file holding an object id or as a line of packed-refs
+# (in the common dir: <git dir>/commondir is followed; GK_GITDIR from _gk_head_ref). 1 on any doubt (no valid entry,
+# no git dir, an odd remote or branch name, no such ref here, an unreadable file); the caller then runs the git path,
+# which decides and keeps every block message. A reftable repo never gets here: its HEAD is undecidable.
+_gk_t_evidence_fast() {
+  local b="$1" gd="${GK_GITDIR:-}" cd line r packed=""
+  [ "${GK_CACHE_OK:-0}" = 1 ] && [ -n "$gd" ] || return 1
+  [[ "$b" =~ ^t/[1-9][0-9]*-[a-z0-9-]{1,40}$ ]] || return 1
+  cd="$gd"
+  if [ -f "$gd/commondir" ]; then
+    line=""; IFS= read -r line < "$gd/commondir" || [ -n "$line" ] || return 1
+    line="${line%$'\r'}"
+    case "$line" in /*|[A-Za-z]:/*) cd="$line" ;; ?*) cd="$gd/$line" ;; *) return 1 ;; esac
+  fi
+  [ -d "$cd/refs" ] || return 1
+  for r in "${GK_CACHE_MREMOTES[@]}"; do
+    [[ "$r" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$ ]] || continue
+    if [ -f "$cd/refs/remotes/$r/$b" ]; then
+      line=""; IFS= read -r line < "$cd/refs/remotes/$r/$b" || true
+      [[ "${line%$'\r'}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && return 0
+      continue   # a loose file that is not an object id: git decides
+    fi
+    if [ -z "$packed" ] && [ -f "$cd/packed-refs" ]; then
+      IFS= read -r -d '' packed < "$cd/packed-refs" || true
+      packed=$'\n'"${packed//$'\r'/}"$'\n'
+    fi
+    # a packed line is `<object id> <ref>`; a peel line starts with `^` and a header with `#`
+    [[ "$packed" =~ $'\n'[0-9a-f]{40}([0-9a-f]{24})?" refs/remotes/$r/$b"$'\n' ]] && return 0
+  done
+  return 1
 }
 
 # gk_managed_remotes: GK_MREMOTES = the remotes whose raw URL (remote.<r>.url, never the insteadOf result) is managed,

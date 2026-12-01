@@ -12,8 +12,9 @@
 #     off unless hooks.pushGuard.allowForce;
 #   4 refs/tags/* and refs/devfw/* skip 5-7; any other non-branch destination blocks;
 #   5 the managed repo's default branch is merged through bin/merge, never pushed;
-#   5b the plan repo only, a non-deletion: when the pushed range (<remote sha>..<local sha>, or for a new branch
-#     <local sha> --not --remotes) has a commit touching <plan.path>/, the plan-edit lease must hold
+#   5b the plan repo only, a non-deletion: when the pushed range (<local sha> ^<remote sha> --not --remotes; for a new
+#     branch <local sha> --not --remotes: the commits not yet on the remote, so main merged in does not count) has a
+#     commit touching <plan.path>/, the plan-edit lease must hold
 #     (gk_lease_check, reason prefix "plan change in pushed range: "). This catches a plan commit made with the
 #     pre-commit hook skipped, or made before the lease moved;
 #   6 t/<n>-...: claimed (scope_claim_ok), unless the line is bin/claim's own create-only push (_gk_claim_push_exempt);
@@ -57,7 +58,10 @@ gk_pre_push() {
     [ "${b,,}" != "${def,,}" ] || gk_block "merge to $def goes through bin/merge, not a push" "$slug" "$rref"
     # 5b: the plan-edit lease over the pushed range (the plan repo only; a deletion pushes no commits)
     if [ "$slug" = "$GK_PLAN_REPO" ] && ! [[ "$lsha" =~ ^0+$ ]]; then
-      if [[ "$rsha" =~ ^0+$ ]]; then range=("$lsha" --not --remotes); else range=("$rsha..$lsha"); fi
+      # the commits this push brings to the remote: reachable from the local sha and from neither the remote sha (when
+      # the branch exists there) nor any remote-tracking ref. A merge of main brings main's commits in, but they are
+      # already on the remote, so a plan change the holder landed there is not this pusher's.
+      if [[ "$rsha" =~ ^0+$ ]]; then range=("$lsha" --not --remotes); else range=("$lsha" "^$rsha" --not --remotes); fi
       rc=0; out=$(git log --format=%H --name-only "${range[@]}" -- "$GK_PLAN_PATH/" 2>/dev/null) || rc=$?
       [ "$rc" -eq 0 ] || gk_block "cannot list the pushed range (git log exit $rc)" "$slug" "$rref"
       [ -z "${out//[$'\r\n']/}" ] || gk_lease_check "plan change in pushed range: " "$slug" "$rref"

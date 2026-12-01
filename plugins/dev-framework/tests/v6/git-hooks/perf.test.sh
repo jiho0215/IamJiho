@@ -9,14 +9,15 @@
 # `full\t<hook>\t<why>` per run to <state>/dispatch.log, which the structural rows read.
 #
 # Timing rows (pf_time_*) are bounded with generous slack (2-3x the targets) so they do not flake under load; the
-# raw numbers are printed as `measured ...` lines. PF_UNTIL=<row> stops after that row (test-only knob).
+# raw numbers are printed as `measured ...` lines. PF_UNTIL=<row> stops after that row (test-only knob; the run then reads PARTIAL and exits 3).
 unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS DEVFW_SESSION_ID DEVFW_CONFIG DEVFW_CORE_DIR CDPATH
 for v in $(compgen -e | grep -E '^GIT_CONFIG_(KEY|VALUE)_'); do unset "$v"; done
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_fixture.sh"
 
 LOG="$TMP/state/dispatch.log"
 CACHE="$TMP/state/git-hooks/.chain"
-until_row() { [ "${PF_UNTIL:-}" != "$1" ] || fx_done; }
+FX_UNTIL_VAR=PF_UNTIL
+until_row() { [ "${PF_UNTIL:-}" != "$1" ] || fx_partial "$1"; }
 now_us() { printf '%s' "${EPOCHREALTIME/./}"; }
 hookfile() {  # hookfile <path> <body...>: an executable sh hook
   local p="$1"; shift
@@ -53,15 +54,15 @@ until_row pf_fast_path_commit
 
 # pf_fast_path_t_branch: a commit on an existing t/ branch (an update: old oid non-zero) and the checkout of it
 # (HEAD's symref line names ref:refs/heads/t/...) keep every reference-transaction run fast; the ref-tx rule has
-# nothing to check. Since Task 6 the pre-commit run on a t/ branch is the one full run (rules/pre-commit.sh checks the
-# current t/ branch's claim), so the branch carries local claim evidence (its tracking ref) and the commit lands.
+# nothing to check. Since Task 6 pre-commit checks the current t/ branch's claim; the branch carries local claim
+# evidence (its tracking ref), which the fast path reads with builtins (fix round 1), so every run stays fast.
 g -C "$W" branch t/41-x >/dev/null 2>&1 && g -C "$W" update-ref refs/remotes/origin/t/41-x t/41-x || fx_die "branch t/41-x"
 tr_on
 DEVFW_GK_TRACE=1 expect pf_fast_path_t_branch 0 - hk git -C "$W" checkout -q t/41-x \
   && DEVFW_GK_TRACE=1 expect pf_fast_path_t_branch 0 - hk git -C "$W" commit -q --allow-empty -m on-t \
   && { F=$(tr_lines full)
-       [ "$F" = "full	pre-commit	rule" ] && tr_lines fast | grep -q "	prepared" && ok pf_fast_path_t_branch \
-         || fail "pf_fast_path_t_branch: $(cat "$LOG")"; }
+       [ -z "$F" ] && tr_lines fast | grep -q "	pre-commit	" && tr_lines fast | grep -q "	prepared" \
+         && ok pf_fast_path_t_branch || fail "pf_fast_path_t_branch: $(cat "$LOG")"; }
 g -C "$W" checkout -q main || fx_die "back to main"
 
 # pf_creation_takes_full_path: creating a t/ branch selects a line, so the rule runs (and blocks: no claim)
@@ -247,24 +248,24 @@ forge() {  # forge <variant> <want: ran|skipped> <content>
   local got=skipped; grep -q forged-test "$TMP/v.log" 2>/dev/null && got=ran
   [ "$got" = "$2" ] && ok "pf_cache_corrupt_falls_back_$1" || fail "pf_cache_corrupt_falls_back_$1: hook $got, want $2"
 }
-forge v0_well_formed skipped "devfw-chain 1
+forge v0_well_formed skipped "devfw-chain 2
 $KEYLINE
 dir $EH
 $WATCH
 end
 "
-forge v1_no_end ran "devfw-chain 1
+forge v1_no_end ran "devfw-chain 2
 $KEYLINE
 dir $EH
 $WATCH
 "
-forge v2_version ran "devfw-chain 0
+forge v2_version ran "devfw-chain 1
 $KEYLINE
 dir $EH
 $WATCH
 end
 "
-forge v3_unknown_line ran "devfw-chain 1
+forge v3_unknown_line ran "devfw-chain 2
 $KEYLINE
 dir $EH
 x junk
@@ -272,7 +273,7 @@ $WATCH
 end
 "
 forge v4_garbage ran $'\001\002garbage\n'
-forge v5_no_dir ran "devfw-chain 1
+forge v5_no_dir ran "devfw-chain 2
 $KEYLINE
 $WATCH
 end
@@ -331,7 +332,10 @@ HK="$RHK" expect pf_rule_idle_busy_runs block "devfw pre-commit: rule ran" hk gi
   && ok pf_rule_idle_busy_runs
 rules_hk 'gk_pre_commit() { gk_block "rule ran"; }
 gk_pre_commit_idle() { return 0; }'
-hk git -C "$W" commit -q --allow-empty -m ri3-warm >/dev/null 2>&1   # the idle seam runs on the fast path only
+# the idle seam runs on the fast path only, which needs a valid chain-cache entry for THIS install (the key holds the
+# install dir since Task 6 fix round 1); its pre-commit rule always blocks before the chain refreshes the cache, so
+# the entry is written by a reference-transaction run under the same install
+HK="$RHK" hk git -C "$W" update-ref refs/heads/pf-ri3-warm HEAD >/dev/null 2>&1 || fx_die "ri3 warm"
 HK="$RHK" expect pf_rule_idle_skips 0 - hk git -C "$W" commit -q --allow-empty -m ri3 && ok pf_rule_idle_skips
 until_row pf_rule_idle_skips
 

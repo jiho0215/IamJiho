@@ -134,4 +134,24 @@ got=$(bash -c "$LIBS; gk_stdin_take 2; printf '[%s][%s]' \"\$GK_STDIN_DATA\" \"\
 got=$(bash -c "$LIBS; gk_stdin_take 5; printf '[%s][%s]' \"\$GK_STDIN_DATA\" \"\$GK_STDIN_EOF\"; cat" < "$TMP/take.in" 2>&1)
 [ "$got" = $'[a 1\n  b\\x \nc][1]' ] && ok gl_stdin_take || fail "gl_stdin_take all: '$got'"
 
+# gl_until_knob_partial (owner rule: a run that did not finish green is a failure): a *_UNTIL knob that stops a run
+# makes it exit non-zero with PARTIAL, never 0 or `ok <file>`, whether the stopping row passed or failed; and every
+# suite with a knob is wired to fx_until_knob / fx_partial (none may stop through fx_done).
+r=0
+for row in ok fail; do
+  out=$( (fails=0; FX_K=r1; fx_until_knob FX_K; "$row" r1; echo "continued"; fx_done) 2>&1 ); rc=$?
+  { [ "$rc" -ne 0 ] && [[ "$out" == *PARTIAL* ]] && [[ "$out" != *continued* ]] && [[ "$out" != *"ok git-lib"* ]]; } \
+    || { fail "gl_until_knob_partial: $row row stopped with rc=$rc: $(tr '\n' '|' <<<"$out")"; r=1; }
+done
+out=$( (fails=0; FX_K=other; fx_until_knob FX_K; ok r1; echo continued) 2>&1 )
+[[ "$out" == *continued* ]] || { fail "gl_until_knob_partial: a non-matching row stopped the run"; r=1; }
+for f in plan-lease:PL_UNTIL pre-push:PP_UNTIL ref-tx:RT_UNTIL; do
+  grep -qx "fx_until_knob ${f#*:}" "$FX_DIR/${f%%:*}.test.sh" \
+    || { fail "gl_until_knob_partial: ${f%%:*}.test.sh is not wired to fx_until_knob ${f#*:}"; r=1; }
+done
+grep -q 'PF_UNTIL:-}" != "$1" ] || fx_partial' "$FX_DIR/perf.test.sh" \
+  || { fail "gl_until_knob_partial: perf.test.sh until_row does not end in fx_partial"; r=1; }
+grep -nE '_UNTIL[^|]*\|\|[[:space:]]*fx_done' "$FX_DIR"/*.test.sh && { fail "gl_until_knob_partial: a knob still stops through fx_done"; r=1; }
+[ "$r" -eq 1 ] || ok gl_until_knob_partial
+
 fx_done

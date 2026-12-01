@@ -40,6 +40,15 @@ fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 ok() { echo "ok $1"; }
 fx_done() { [ "$fails" -eq 0 ] || { echo "$fails failure(s)"; exit 1; }; echo "ok $(basename "$0")"; exit 0; }
 fx_die() { echo "FAIL: fixture: $*"; exit 1; }
+# fx_until_knob <VAR> (mutation runs only): when $VAR names a row, the run stops right after that row reports, and a
+# stopped run is PARTIAL: it prints `PARTIAL: ...` and exits 3, never `ok <file>` and never 0 (owner rule: a test
+# run that did not finish green is a failure). Judge a mutation by the targeted row's own `ok`/`FAIL:` line.
+fx_until_knob() {
+  FX_UNTIL_VAR="$1"
+  ok() { echo "ok $1"; [ "${1%% *}" != "${!FX_UNTIL_VAR:-}" ] || fx_partial "${1%% *}"; }
+  fail() { echo "FAIL: $*"; fails=$((fails + 1)); [ "${1%%:*}" != "${!FX_UNTIL_VAR:-}" ] || fx_partial "${1%%:*}"; }
+}
+fx_partial() { echo "PARTIAL: stopped after $1 by ${FX_UNTIL_VAR:-a knob} ($fails failure(s)); not a full run"; exit 3; }
 
 # insteadOf <repo> <bare> <url>: the repo's raw <url> reaches the local bare repo
 fx_insteadof() { git -C "$1" config "url.$(mp "$2").insteadOf" "$3"; }

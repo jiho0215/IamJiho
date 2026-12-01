@@ -17,9 +17,8 @@ unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS DEVFW_SESSION_ID DEVFW_CONFIG DEVFW
 for v in $(compgen -e | grep -E '^GIT_CONFIG_(KEY|VALUE)_'); do unset "$v"; done
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_fixture.sh"
 export GH_MODE=ok
-# PL_UNTIL=<row> (mutation runs only): stop with the verdict right after that row reports. Unset = every row.
-ok() { echo "ok $1"; [ "${1%% *}" != "${PL_UNTIL:-}" ] || fx_done; }
-fail() { echo "FAIL: $*"; fails=$((fails + 1)); [ "${1%%:*}" != "${PL_UNTIL:-}" ] || fx_done; }
+# PL_UNTIL=<row> (mutation runs only): stop right after that row reports; the run then reads PARTIAL and exits 3.
+fx_until_knob PL_UNTIL
 
 LOG="$TMP/state/dispatch.log"
 ORIGIN="$TMP/origin.git"
@@ -139,7 +138,7 @@ clean "$U" || fx_die "clean U"
 traced pc_idle_code_repo_main_fast fast "$W"            # idle exit 2: non-t branch, no config names the plan repo
 traced pc_idle_plan_repo_full full "$CORE"              # busy: CORE's own config names acme/core
 g -C "$W" checkout -q t/41-x || fx_die "checkout t/41-x (idle)"
-traced pc_idle_t_branch_full full "$W"                  # busy: the current branch is t/*
+traced pc_idle_claimed_t_branch_fast fast "$W"          # a claimed t/ branch: evidence read with builtins (loose ref)
 g -C "$W" checkout -q main || fx_die "back to main (idle)"
 g -C "$W" checkout -q --detach || fx_die "detach"
 traced pc_idle_detached_fast fast "$W"                  # a detached HEAD (a sha in the HEAD file) is not a t/ branch
@@ -223,6 +222,86 @@ g -C "$U" checkout -q -b t/77-x || fx_die "U t/77-x"
 B=$(head_of "$U")
 expect pc_t_branch_unmanaged_allowed 0 - hk git -C "$U" commit -q --allow-empty -m x && moved pc_t_branch_unmanaged_allowed "$U" "$B"
 g -C "$U" checkout -q main || fx_die "U back to main"
+
+# ============ the t/ fast path (fix round 1): a claimed t/ commit is decided with builtins; any doubt runs the rule.
+# plumb_t <repo> <branch>: refresh the chain cache with a commit on main, then make <branch> current with plumbing
+# that writes no config (so the cache stays valid and the fast path, not a cache miss, decides the next commit)
+plumb_t() {
+  g -C "$1" checkout -q main && hk git -C "$1" commit -q --allow-empty -m "refresh-$2" >/dev/null 2>&1 \
+    && g -C "$1" update-ref "refs/heads/$2" main && g -C "$1" symbolic-ref HEAD "refs/heads/$2" || fx_die "plumb $2"
+}
+# traced_block <row> <repo> <stderr>: a traced commit that must block through the rule (full/rule) and not land
+traced_block() {
+  local B; B=$(head_of "$2"); tr_on
+  DEVFW_GK_TRACE=1 expect "$1" block "$3" hk git -C "$2" commit -q --allow-empty -m "$1" \
+    && { tr_lines full | grep -qx "full	pre-commit	rule" && unmoved "$1" "$2" "$B" \
+           || fail "$1: not full/rule: $(tr '\n' '|' < "$LOG")"; }
+}
+# pc_unclaimed_t_cache_valid_blocks: with a valid cache, an unclaimed t/ branch is busy and the rule blocks it
+plumb_t "$W" t/86-x
+traced_block pc_unclaimed_t_cache_valid_blocks "$W" "devfw pre-commit: no claim for issue 86 (no origin/t/86-x)"
+# pc_loose_garbage_evidence_busy: a loose tracking-ref file that is not an object id is not evidence for the fast path
+# (git refuses it too)
+plumb_t "$W" t/88-x
+mkdir -p "$W/.git/refs/remotes/origin/t" && printf 'garbage\n' > "$W/.git/refs/remotes/origin/t/88-x"
+traced_block pc_loose_garbage_evidence_busy "$W" "devfw pre-commit: no claim for issue 88"
+rm -f "$W/.git/refs/remotes/origin/t/88-x"
+# pc_case_slug_not_fast: HEAD names t/41-X. On a case-insensitive file system the loose origin/t/41-x file also
+# answers for refs/remotes/origin/t/41-X, so only the fast path's own name check keeps it from counting as evidence
+g -C "$W" checkout -q main && hk git -C "$W" commit -q --allow-empty -m refresh-41X >/dev/null 2>&1 \
+  && has "$W" refs/heads/t/41-x && [ -f "$W/.git/refs/remotes/origin/t/41-x" ] \
+  && g -C "$W" symbolic-ref HEAD refs/heads/t/41-X || fx_die "t/41-X"
+traced_block pc_case_slug_not_fast "$W" "devfw pre-commit: branch names under t/ must be lowercase (t/41-X)"
+g -C "$W" checkout -q -f main || fx_die "main (t/ fast)"
+# pc_packed_evidence_fast: the tracking ref exists only in packed-refs (pack-refs --all removed the loose file)
+PK="$TMP/PK"; clone_managed "$PK"
+g -C "$PK" checkout -q -b t/41-x origin/t/41-x && g -C "$PK" pack-refs --all || fx_die "PK pack"
+[ ! -e "$PK/.git/refs/remotes/origin/t/41-x" ] && grep -q ' refs/remotes/origin/t/41-x$' "$PK/.git/packed-refs" \
+  || fx_die "PK: origin/t/41-x is not packed-only (the row would not discriminate)"
+traced pc_packed_evidence_fast fast "$PK"
+# pc_linked_worktree_claimed_fast: a linked worktree reads the evidence in the COMMON dir (<git dir>/commondir)
+g -C "$PK" checkout -q main && g -C "$PK" worktree add -q "$(mp "$TMP/pkw")" t/41-x 2>/dev/null || fx_die "pkw"
+[ -f "$PK/.git/worktrees/pkw/commondir" ] || fx_die "pkw: no commondir file"
+traced pc_linked_worktree_claimed_fast fast "$TMP/pkw"
+# pc_cache_key_install: the cached managed-remote list belongs to the install that wrote it. HKU is a copy of the
+# install whose managed.tsv omits acme/api: under it W is unmanaged and the unclaimed t/87-x commits (fast);
+# the real install must not reuse that entry (the key holds the install dir) and blocks.
+cp -r "$HK" "$TMP/hku" && sed -i '/^acme\/api	/d' "$TMP/hku/managed.tsv" && ! grep -q '^acme/api' "$TMP/hku/managed.tsv" \
+  || fx_die "hku"
+HKU="$(mp "$TMP/hku")"
+g -C "$W" checkout -q main && HK="$HKU" hk git -C "$W" commit -q --allow-empty -m hku-refresh >/dev/null 2>&1 \
+  && g -C "$W" update-ref refs/heads/t/87-x main && g -C "$W" symbolic-ref HEAD refs/heads/t/87-x || fx_die "hku t/87-x"
+tr_on
+HK="$HKU" DEVFW_GK_TRACE=1 expect pc_cache_key_install 0 - hk git -C "$W" commit -q --allow-empty -m hku \
+  && { tr_lines fast | grep -q "	pre-commit	" || fail "pc_cache_key_install: setup: the unmanaged install was not fast: $(tr '\n' '|' < "$LOG")"; }
+B=$(head_of "$W")
+expect pc_cache_key_install block "devfw pre-commit: no claim for issue 87" hk git -C "$W" commit -q --allow-empty -m hk \
+  && unmoved pc_cache_key_install "$W" "$B"
+g -C "$W" checkout -q main || fx_die "main (hku)"
+# pc_command_scope_remote_busy: U is unmanaged (its cached list is empty); a command-scope remote URL naming acme/api
+# makes it managed for this one commit, so the cached list may not decide: busy, and the rule blocks (no claim)
+g -C "$U" checkout -q -b t/89-x main || fx_die "U t/89-x"
+hk git -C "$U" commit -q --allow-empty -m u89-warm >/dev/null 2>&1 || fx_die "U warm"
+B=$(head_of "$U")
+expect pc_command_scope_remote_busy block "devfw pre-commit: no claim for issue 89" \
+  hk git -C "$U" -c remote.origin.url=https://github.com/acme/api.git commit -q --allow-empty -m x \
+  && unmoved pc_command_scope_remote_busy "$U" "$B"
+# pc_config_count_remote_busy: the same through GIT_CONFIG_COUNT / GIT_CONFIG_KEY_<i>
+hk_env
+expect pc_config_count_remote_busy block "devfw pre-commit: no claim for issue 89" \
+  env "${HKENV[@]}" GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1=remote.origin.url \
+  GIT_CONFIG_VALUE_1=https://github.com/acme/api.git git -C "$U" commit -q --allow-empty -m x \
+  && unmoved pc_config_count_remote_busy "$U" "$B"
+# pc_command_scope_not_cached: a refresh made under such a command scope stores nothing; so after one plain refresh,
+# the plain commit on t/89-x (unmanaged) is fast again (a stored list holding origin would make it busy)
+git -C "$U" config devfw.touch "$RANDOM" || fx_die "touch U config"
+hk git -C "$U" -c remote.origin.url=https://github.com/acme/api.git commit -q --allow-empty --no-verify -m x2 >/dev/null 2>&1
+hk git -C "$U" commit -q --allow-empty -m u89-plain1 >/dev/null 2>&1 || fail "pc_command_scope_not_cached: plain commit refused"
+tr_on
+DEVFW_GK_TRACE=1 expect pc_command_scope_not_cached 0 - hk git -C "$U" commit -q --allow-empty -m u89-plain2 \
+  && { tr_lines fast | grep -q "	pre-commit	" && ok pc_command_scope_not_cached \
+         || fail "pc_command_scope_not_cached: not fast: $(tr '\n' '|' < "$LOG")"; }
+g -C "$U" checkout -q main || fx_die "U main (t/89)"
 
 # pc_linked_worktree_t_branch_blocks: a linked worktree of W (git exports GIT_DIR=<W>/.git/worktrees/<n> to hooks)
 g -C "$W" worktree add -q "$(mp "$TMP/wtw")" feat 2>/dev/null || fx_die "worktree wtw"
@@ -354,6 +433,54 @@ grep -qx 'DEVFW_HK_ALLOW_FORCE=true' "$HK2/scope.env" 2>/dev/null || fx_die "all
 HK="$HK2" expect pp_plan_range_delete_skipped 0 - hk git -C "$CORE" push -q origin :refs/heads/p/4-x \
   && { git -C "$TMP/core.git" show-ref --verify -q refs/heads/p/4-x && fail "pp_plan_range_delete_skipped: p/4-x still there" \
          || ok pp_plan_range_delete_skipped; }
+
+# ============ a non-holder merges main, which carries the holder's plan change (fix round 1, review I1): the change
+# is already on the remote, so it is not this pusher's / this committer's. Their own plan edit in the same merge is.
+tok "$NOTHOLDER"
+clean "$CORE" || fx_die "clean CORE (merge)"
+BASE=$(git -C "$CORE" rev-parse origin/main | tr -d '\r')
+g -C "$CORE" checkout -q -b pm "$BASE" && echo pm > "$CORE/pm.txt" && g -C "$CORE" add pm.txt && g -C "$CORE" commit -q -m pm \
+  || fx_die "pm"
+hk git -C "$CORE" push -q origin HEAD:refs/heads/p/m-x || fail "pp_plan_range_merged_main_allowed: setup: the first push of p/m-x was refused"
+for b in pc1 pc2; do
+  g -C "$CORE" checkout -q -b "$b" "$BASE" && echo "branch side" > "$CORE/README.md" && g -C "$CORE" add README.md \
+    && g -C "$CORE" commit -q -m "$b" || fx_die "$b"
+done
+# the holder lands a plan change on main (directly on the bare repo, as bin/merge would; no hooks)
+g clone -q "$TMP/core.git" "$TMP/hs" 2>/dev/null && echo "main side" > "$TMP/hs/README.md" \
+  && echo m > "$TMP/hs/docs/plan/M.md" && g -C "$TMP/hs" add -A && g -C "$TMP/hs" commit -q -m "holder plan" \
+  && g -C "$TMP/hs" push -q origin main || fx_die "holder main commit"
+g -C "$CORE" fetch -q origin || fx_die "CORE fetch (merge)"
+# pp_plan_range_merged_main_allowed: merge main into p/m-x, add a non-plan commit, push
+g -C "$CORE" checkout -q pm && PRE=$(head_of "$CORE") && g -C "$CORE" merge -q --no-edit origin/main \
+  && echo pm2 > "$CORE/pm2.txt" && g -C "$CORE" add pm2.txt && g -C "$CORE" commit -q -m pm2 || fx_die "pm merge"
+PM=$(head_of "$CORE")
+expect pp_plan_range_merged_main_allowed 0 - hk git -C "$CORE" push -q origin HEAD:refs/heads/p/m-x \
+  && { [ "$(git -C "$TMP/core.git" rev-parse refs/heads/p/m-x | tr -d '\r')" = "$PM" ] && ok pp_plan_range_merged_main_allowed \
+         || fail "pp_plan_range_merged_main_allowed: p/m-x did not land"; }
+# pp_plan_range_merge_own_edit_blocks: the same merge, but the non-holder edits a plan file inside it
+g -C "$CORE" checkout -q -b pe "$PRE" && g -C "$CORE" merge -q --no-commit --no-ff origin/main \
+  && echo own > "$CORE/docs/plan/E.md" && g -C "$CORE" add docs/plan/E.md && g -C "$CORE" commit -q --no-edit || fx_die "pe"
+expect pp_plan_range_merge_own_edit_blocks block "devfw pre-push: plan change in pushed range: only the lease holder" \
+  hk git -C "$CORE" push origin HEAD:refs/heads/p/e-x && ok pp_plan_range_merge_own_edit_blocks
+# pc_merge_conclusion_plan_from_main_allowed: a conflicted merge of main (README) concluded with `git commit`; the
+# staged docs/plan/M.md came from main
+g -C "$CORE" checkout -q pc1 || fx_die "pc1"
+g -C "$CORE" merge -q origin/main >/dev/null 2>&1 && fx_die "pc1: the merge did not stop on a conflict"
+echo resolved > "$CORE/README.md" && g -C "$CORE" add README.md || fx_die "pc1 resolve"
+git -C "$CORE" diff --cached --name-only | grep -qx docs/plan/M.md || fx_die "pc1: docs/plan/M.md is not staged"
+B=$(head_of "$CORE")
+expect pc_merge_conclusion_plan_from_main_allowed 0 - hk git -C "$CORE" commit -q --no-edit \
+  && moved pc_merge_conclusion_plan_from_main_allowed "$CORE" "$B"
+# pc_merge_conclusion_own_plan_edit_blocks: the same conclusion, plus the non-holder's own edit of the plan file
+g -C "$CORE" checkout -q pc2 || fx_die "pc2"
+g -C "$CORE" merge -q origin/main >/dev/null 2>&1 && fx_die "pc2: the merge did not stop on a conflict"
+echo resolved > "$CORE/README.md" && echo own >> "$CORE/docs/plan/M.md" && g -C "$CORE" add README.md docs/plan/M.md \
+  || fx_die "pc2 resolve"
+B=$(head_of "$CORE")
+expect pc_merge_conclusion_own_plan_edit_blocks block "devfw pre-commit: only the lease holder commits plan changes" \
+  hk git -C "$CORE" commit -q --no-edit && unmoved pc_merge_conclusion_own_plan_edit_blocks "$CORE" "$B"
+g -C "$CORE" merge --abort 2>/dev/null; clean "$CORE"; g -C "$CORE" checkout -q main || fx_die "CORE main (merge)"
 tok "$FX_TOKEN"
 
 # ============ global config (last: it is seen by every repo). N has no remote of its own; a global
