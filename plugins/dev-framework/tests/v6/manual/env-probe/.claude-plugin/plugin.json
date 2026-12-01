@@ -1,0 +1,5 @@
+{
+  "name": "devfw-env-probe",
+  "version": "0.0.1",
+  "description": "Manual probe: does SessionStart's CLAUDE_ENV_FILE reach Bash tool calls, subagents and hooks; does PreToolUse updatedInput work without a permission bypass."
+}
