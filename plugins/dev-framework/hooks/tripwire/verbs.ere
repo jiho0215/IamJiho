@@ -1,10 +1,11 @@
 always devfw_(session_id|state_dir)=
 always (unset|-u) [^;&|]*devfw_(session_id|state_dir)
 # merge, `gh pr ... merge`: the flags before `merge` are unrolled (a nested `( +-f( +v)?)*` went quadratic on Git for
-# Windows' grep 3.0): any number of valueless flags, each optionally with an attached value (`--repo=acme/api`, `-R=x`),
+# Windows' grep 3.0): any number of flags that take no separate value, each any dash-led run of non-blanks, so an attached
+# value in any spelling is covered (`--repo=acme/api`, `-R=x`, `-Racme/api`; quotes are already deleted by the normaliser),
 # and at most FIVE space-separated value-bearing ones (`{0,5}`, fenced by the row merge_five_value_flags). Known residual:
 # a 6th space-separated value-bearing flag before `merge` is not matched, so that merge is open in this text check.
-merge (^|[^a-z0-9_-])pr( +-[a-z-]+(=[^ ]*)?)*( +-[a-z-]+ +[^ -][^ ]*( +-[a-z-]+(=[^ ]*)?)*){0,5} +merge([^a-z0-9_-]|$)
+merge (^|[^a-z0-9_-])pr( +-[^ ]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[^ ]+)*){0,5} +merge([^a-z0-9_-]|$)
 merge pulls/[0-9]+/merge([^a-z0-9_-]|$)
 merge repos/[a-z0-9_.-]+/[a-z0-9_.-]+/merges([^a-z0-9_-]|$)
 cspath /contents/

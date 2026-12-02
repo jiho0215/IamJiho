@@ -171,7 +171,7 @@ fi
 
 # an attached value (`--repo=o/r`, `-R=o/r`) before `merge` is a merge form: blocked, and the 2nd run latches. The
 # control with the flag AFTER merge was already blocked; `pr view` with the same flag stays allowed.
-for row in 'gh pr --repo=o/r merge 5' 'gh pr -R=o/r merge 5' 'gh pr --repo=o/r --squash merge 5' 'gh pr merge 5 --repo=o/r'; do
+for row in 'gh pr --repo=o/r merge 5' 'gh pr -R=o/r merge 5' 'gh pr --repo=o/r --squash merge 5' 'gh pr merge 5 --repo=o/r' 'gh pr -Ro/r merge 5' 'gh pr --repo="o/r" merge 5' "gh pr -R'o/r' merge 5"; do
   n="merge_attached_value[$row]"
   if sel "$n"; then
     reset; run "$row"; r1=$RC; l1=0; latched && l1=1
@@ -181,6 +181,9 @@ for row in 'gh pr --repo=o/r merge 5' 'gh pr -R=o/r merge 5' 'gh pr --repo=o/r -
   fi
 done
 alw 'merge_attached_value_view_allowed' 'gh pr --repo=o/r view 5'
+alw 'merge_attached_short_view_allowed' 'gh pr -Ro/r view 5'
+alw 'merge_list_label_attached_allowed' 'gh pr list --label=merge'
+alw 'merge_list_label_separate_allowed' 'gh pr list -l merge'
 
 # ---- strikes ----
 if sel strike_second_latches; then
@@ -677,8 +680,8 @@ devfw_(session_id|state_dir)=@@export DEVFW_SESSION_ID=x
 devfw_(session_id|state_dir)=@@FOO=1 DEVFW_STATE_DIR=x
 (unset|-u) [^;&|]*devfw_(session_id|state_dir)@@unset DEVFW_SESSION_ID
 (unset|-u) [^;&|]*devfw_(session_id|state_dir)@@env -u DEVFW_STATE_DIR bash
-(^|[^a-z0-9_-])pr( +-[a-z-]+(=[^ ]*)?)*( +-[a-z-]+ +[^ -][^ ]*( +-[a-z-]+(=[^ ]*)?)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr merge 5 --repo acme/api --squash
-(^|[^a-z0-9_-])pr( +-[a-z-]+(=[^ ]*)?)*( +-[a-z-]+ +[^ -][^ ]*( +-[a-z-]+(=[^ ]*)?)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr -R acme/api merge 5
+(^|[^a-z0-9_-])pr( +-[^ ]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[^ ]+)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr merge 5 --repo acme/api --squash
+(^|[^a-z0-9_-])pr( +-[^ ]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[^ ]+)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr -R acme/api merge 5
 pulls/[0-9]+/merge([^a-z0-9_-]|$)@@gh api repos/acme/api/pulls/5/merge
 repos/[a-z0-9_.-]+/[a-z0-9_.-]+/merges([^a-z0-9_-]|$)@@gh api repos/acme/api/merges
 /contents/@@gh api repos/acme/api/contents/a --input x --method get@@--input+--method

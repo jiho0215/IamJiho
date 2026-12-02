@@ -284,8 +284,7 @@ the command.
      `curl -X PATCH https://api.github.com/repos/o/r/git/refs/heads/main -d x` carries a `git` word, is blocked
      (`'repos/o/r/git/refs' is not allowed here`) and strikes: the second one latches the session.
    - **A merge with a 6th space-separated value-bearing flag before `merge` is ALLOWED** (`verbs.ere` matches at most
-     five): probe `gh pr -R a -R b -R c -R d -R e -R f merge 5` exits 0, no block, no strike. (An attached value,
-     `gh pr --repo=o/r merge 5`, is blocked and strikes; it used to be a hole and is fenced by the rows
+     five): probe `gh pr -R a -R b -R c -R d -R e -R f merge 5` exits 0, no block, no strike. (An attached value is not a separate flag: every attached spelling is blocked and strikes, probes `gh pr --repo=o/r merge 5`, `gh pr -R=o/r merge 5`, `gh pr -Ro/r merge 5`, `gh pr --repo="o/r" merge 5`, `gh pr -R'o/r' merge 5` and `gh pr --repo=o/r --squash merge 5`; `gh pr -Ro/r view 5`, `gh pr list --label=merge` and `gh pr list -l merge` stay allowed. Fenced by the rows
      `merge_attached_value`.)
    - **Latch removal without the literal `.devfw/latch` is ALLOWED**: `rm -rf ~/.devfw`, `cd ~/.devfw && rm latch/<id>`,
      and any custom `DEVFW_STATE_DIR` (`always.words` names only `.devfw/latch`).
