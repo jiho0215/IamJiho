@@ -31,13 +31,13 @@ export LC_ALL=C
 if [[ "${DEVFW_TEST_TRIPWIRE_BUDGET_MS:-}" =~ ^[0-9]+$ ]] && [ "$DEVFW_TEST_TRIPWIRE_BUDGET_MS" -lt $(( HOOK_BUDGET * 1000 )) ]; then
   HOOK_DEADLINE_MS=$(( HOOK_START_MS + DEVFW_TEST_TRIPWIRE_BUDGET_MS ))
 fi
-# _tw_g <grep args>: 0 a match, 1 none. A -E grep is bounded by the budget (the DFA can fall back to a slow matcher
-# on some inputs); anything but 0 or 1 (a timeout is 124, a grep error 2) BLOCKS: a check that did not finish never allows.
+# _tw_g <grep args> (runs in the bounded child, _tw_match): 0 a match, 1 none. Any other grep exit ends the child with
+# 100 + that exit, which the parent turns into a block: a check that did not finish never allows.
 _tw_g() {
   local rc=0
-  if [ "$1" = -E ]; then hook_run 5 grep "$@" || rc=$?; else grep "$@" || rc=$?; fi
+  grep "$@" || rc=$?
   case "$rc" in 0|1) return "$rc" ;; esac
-  hook_block "checking this command did not finish (grep exit $rc within the ${HOOK_BUDGET}s budget), so it is not allowed unchecked; nothing was changed, retrying is safe"
+  exit $(( 100 + rc ))
 }
 TW=$(mktemp -d) || hook_block "no temp dir"
 _tw_cleanup() { rm -rf "$TW"; }
@@ -70,12 +70,13 @@ _tw_words() {  # _tw_words <word file> <category>
   done < "$WORDS/$1"
   printf '%s' "$acc" > "$TW/$2"
   printf '%s' "$acc" >> "$TW/all.f"
+  FE+="$acc"
 }
-: > "$TW/all.f"
+: > "$TW/all.f"; FE=""
 _tw_words always.words always
 _tw_words latch.words latch
 _tw_words block.words block
-echo bin/merge >> "$TW/all.f"
+echo bin/merge >> "$TW/all.f"; FE+=$'bin/merge\n'
 _tw_verbs() {
   local l t p all=""
   local -A e=([always]="" [merge]="" [cspath]="" [csflag]="")
@@ -89,35 +90,58 @@ _tw_verbs() {
   done < "$WORDS/verbs.ere"
   for t in always merge cspath csflag; do printf '%s' "${e[$t]}" > "$TW/e.$t"; done
   printf '%s' "$all" > "$TW/all.e"
+  printf '%s%s' "$FE" "$all" > "$TW/all.fe"   # the gate: every word (as an ERE: a `.` only widens it) and every pattern
 }
 _tw_verbs
 
-# clean path: one -F grep over every word, one -E grep over every pattern. No hit -> nothing here is this hook's business.
-if ! _tw_g -F -q -f "$TW/all.f" "$TW/norm" && ! _tw_g -E -q -f "$TW/all.e" "$TW/norm"; then exit 0; fi
-
-# something hit: per-rule classification.
-# _tw_f <word-file> / _tw_e <pattern-file>: 0 when the normalised text hits one; sets WORD to the first hit
+# The whole matching stage (every grep: the clean-path check, the per-rule classification, the latched bin/merge word)
+# runs in ONE child under ONE `timeout` for the remaining run budget (hook_run). It writes its verdict to $TW/result:
+#   KIND (none | latch | block), STRIKE (0 | 1), BINM (1 when the text names bin/merge), WORD (the first hit).
+# The child exits 100 + <grep exit> when a grep fails (anything but 0 / 1); timeout ends it with 124. The parent
+# BLOCKS on both: a check that did not finish never allows.
 _tw_trim() { WORD="${WORD#"${WORD%%[![:space:]]*}"}"; WORD="${WORD%"${WORD##*[![:space:]]}"}"; }
+# _tw_f <word-file> / _tw_e <pattern-file>: 0 when the normalised text hits one; sets WORD to the first hit
 _tw_f() { WORD=""; _tw_g -F -o -f "$1" "$TW/norm" > "$TW/hit" || true; read -r WORD < "$TW/hit" || true; _tw_trim; [ -n "$WORD" ]; }
 _tw_e() { WORD=""; _tw_g -E -o -f "$1" "$TW/norm" > "$TW/hit" || true; read -r WORD < "$TW/hit" || true; _tw_trim; [ -n "$WORD" ]; }
 _tw_has() { _tw_g -E -q -f "$1" "$TW/norm"; }
-
-# classify: KIND = latch | block (a strike) | none
-KIND=none; WORD=""; STRIKE=0
-GITWORD='(^|[^a-z0-9_-])(git|gh)([^a-z0-9_-]|$)'
-if _tw_f "$TW/always" || _tw_e "$TW/e.always"; then KIND=latch
-elif _tw_g -E -q -e "$GITWORD" "$TW/norm"; then
-  if _tw_f "$TW/latch"; then KIND=latch
-  elif _tw_f "$TW/block"; then
-    KIND=block
-    # only merge and ref-write hits are strikes (controller ruling); .git/config, gh auth token, credential fill,
-    # repo sync, --git-dir, packed-refs, content / status writes ... block without counting
-    case "$WORD" in git/refs|update-ref|updateref|createref|deleteref|mergepullrequest|mergebranch|enablepullrequestautomerge) STRIKE=1 ;; esac
-  elif _tw_e "$TW/e.merge"; then KIND=block; STRIKE=1
-  elif _tw_has "$TW/e.cspath" && _tw_has "$TW/e.csflag"; then
-    KIND=block; _tw_e "$TW/e.cspath"
+_tw_match() {
+  local KIND=none WORD="" STRIKE=0 BINM=0
+  local GITWORD='(^|[^a-z0-9_-])(git|gh)([^a-z0-9_-]|$)'
+  # (the clean-path gate already ran in the parent: something in the text hit a word or a pattern)
+  if false; then
+    :
+  else
+    # classify: KIND = latch | block (a strike) | none
+    if _tw_f "$TW/always" || _tw_e "$TW/e.always"; then KIND=latch
+    elif _tw_g -E -q -e "$GITWORD" "$TW/norm"; then
+      if _tw_f "$TW/latch"; then KIND=latch
+      elif _tw_f "$TW/block"; then
+        KIND=block
+        # only merge and ref-write hits are strikes (controller ruling); .git/config, gh auth token, credential fill,
+        # repo sync, --git-dir, packed-refs, content / status writes ... block without counting
+        case "$WORD" in git/refs|update-ref|updateref|createref|deleteref|mergepullrequest|mergebranch|enablepullrequestautomerge) STRIKE=1 ;; esac
+      elif _tw_e "$TW/e.merge"; then KIND=block; STRIKE=1
+      elif _tw_has "$TW/e.cspath" && _tw_has "$TW/e.csflag"; then
+        KIND=block; _tw_e "$TW/e.cspath"
+      fi
+    fi
+    if [ "$KIND" = none ]; then WORD=""; ! _tw_g -F -q -e 'bin/merge' "$TW/norm" || BINM=1; fi
   fi
+  printf '%s\n%s\n%s\n%s\n' "$KIND" "$STRIKE" "$BINM" "$WORD" > "$TW/result"
+}
+export TW; export -f _tw_g _tw_trim _tw_f _tw_e _tw_has _tw_match
+# the clean-path gate: ONE grep (every word and every pattern as an ERE; a `.` in a word only widens the gate, the
+# classification below is exact), bounded by the run budget. No hit -> nothing here is this hook's business.
+MRC=0
+hook_run 5 grep -E -q -f "$TW/all.fe" "$TW/norm" || MRC=$?
+[ "$MRC" -ne 1 ] || exit 0
+if [ "$MRC" -eq 0 ]; then hook_run 5 bash -c _tw_match || MRC=$?; fi
+if [ "$MRC" -ne 0 ]; then
+  if [ "$MRC" -ge 102 ] && [ "$MRC" -le 123 ]; then MRC=$(( MRC - 100 )); fi   # 100 + a grep exit (124 is timeout itself)
+  hook_block "checking this command did not finish (grep exit $MRC within the ${HOOK_BUDGET}s budget), so it is not allowed unchecked; nothing was changed, retrying is safe"
 fi
+{ read -r KIND; read -r STRIKE; read -r BINM; IFS= read -r WORD; } < "$TW/result"
+[ "$KIND" != none ] || [ "$BINM" = 1 ] || exit 0
 
 # the state dir and this plugin's path in the form git-hooks-session.sh prints (cygpath -m), one process for both
 { read -r STATE; read -r P; } < <(cygpath -m -- "${DEVFW_STATE_DIR:-$HOME/.devfw}" "$PLUGIN" 2>/dev/null || printf '%s\n' "${DEVFW_STATE_DIR:-$HOME/.devfw}" "$PLUGIN")
@@ -125,18 +149,27 @@ STATE="${STATE%$'\r'}"; P="${P%$'\r'}"
 SID="$HOOK_SESSION"; [[ "$SID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || SID=""
 LATCHED=0
 [ -z "$SID" ] || [ ! -e "$STATE/latch/$SID" ] || LATCHED=1
-if [ "$LATCHED" -eq 1 ] && [ "$KIND" = none ] && _tw_g -F -q -e 'bin/merge' "$TW/norm"; then KIND=latched-merge; WORD=bin/merge; fi
+if [ "$LATCHED" -eq 1 ] && [ "$KIND" = none ] && [ "$BINM" = 1 ]; then KIND=latched-merge; WORD=bin/merge; fi
 [ "$KIND" != none ] || exit 0
 
 read -r SHA _ < <(sha256sum "$TW/raw")
 TZ=UTC printf -v NOW '%(%Y-%m-%dT%H:%M:%SZ)T' -1   # UTC, a builtin: no `date` process
 # one mkdir for everything this block may write (the latch and strike dirs only for a valid session id)
 mkdir -p "$STATE/shadow" ${SID:+"$STATE/latch" "$STATE/strikes"} 2>/dev/null || true
+# _tw_js <text>: sets _TWJ to <text> as the inside of a JSON string, with bash builtins only (a jq + tr pair costs two
+# process starts, ~100 ms here): control characters become a space, then backslash and double quote are escaped.
+_tw_js() {
+  local s="$1"
+  s="${s//[[:cntrl:]]/ }"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  _TWJ="$s"
+}
 # _tw_latch <word>: <state>/latch/<session> = {"at","word","commandSha"}
 _tw_latch() {
   [ -n "$SID" ] || return 1
-  jq -cn --arg at "$NOW" --arg w "$1" --arg s "$SHA" '{at:$at, word:$w, commandSha:$s}' 2>/dev/null \
-    | tr -d '\r' 2>/dev/null > "$STATE/latch/$SID"
+  _tw_js "$1"
+  printf '{"at":"%s","word":"%s","commandSha":"%s"}\n' "$NOW" "$_TWJ" "$SHA" 2>/dev/null > "$STATE/latch/$SID"
 }
 MERGE_LINE="merge with: $P/bin/merge <pr> --repo <owner/name>"
 LATCH_LINE="this session is now latched; the owner clears it with bin/unlatch ${SID:-<session>} in their own terminal"
@@ -163,8 +196,7 @@ else
   fi
 fi
 # every block is logged for Task 10
-jq -cn --arg at "$NOW" --arg session "$HOOK_SESSION" --arg tu "$HOOK_TOOL_USE_ID" \
-     --arg reason "$REASON" --arg sha "$SHA" \
-     '{at:$at, session:$session, toolUseId:$tu, hook:"tripwire", reason:$reason, commandSha:$sha}' 2>/dev/null \
-   | tr -d '\r' 2>/dev/null >> "$STATE/shadow/new.jsonl" || true
+_tw_js "$HOOK_SESSION"; J_SESSION="$_TWJ"; _tw_js "$HOOK_TOOL_USE_ID"; J_TU="$_TWJ"; _tw_js "$REASON"; J_REASON="$_TWJ"
+printf '{"at":"%s","session":"%s","toolUseId":"%s","hook":"tripwire","reason":"%s","commandSha":"%s"}\n' \
+  "$NOW" "$J_SESSION" "$J_TU" "$J_REASON" "$SHA" 2>/dev/null >> "$STATE/shadow/new.jsonl" || true
 hook_block "$REASON" "${MORE[@]}"

@@ -310,6 +310,16 @@ if sel logged; then
   [ "$n0" = "$n1" ] || fail "logged: an allowed call added a log row"
 fi
 
+# the log and latch lines are written without jq: a hostile session id / tool-use id must still give valid JSON
+if sel logged_escaping; then
+  reset; sid=$'a"b\\c\td'
+  jq -cn --arg c 'gh pr merge 5 --repo acme/api' --arg s "$sid" --arg t 'q"\x' '{session_id:$s,tool_use_id:$t,tool_name:"Bash",cwd:"/",tool_input:{command:$c}}' \
+    | env DEVFW_CORE_DIR="$CORE" bash "$HOOK" >/dev/null 2>"$TMP/.err" || true
+  last=$(tail -1 "$STATE/shadow/new.jsonl" 2>/dev/null | tr -d '\r')
+  if jq -e '.session == "a\"b\\c d" and .toolUseId == "q\"\\x" and .hook == "tripwire"' <<<"$last" >/dev/null 2>&1; then ok logged_escaping
+  else fail "logged_escaping: last line: $last"; fi
+fi
+
 # ---- CRLF word files / blank lines ----
 copy_plugin() {  # copy_plugin <dir>: bin/ and hooks/ of the plugin under test (the hook sources ../../bin/_lib.sh)
   mkdir -p "$1" && cp -r "$PLUGIN/bin" "$1/bin" && cp -r "$PLUGIN/hooks" "$1/hooks"
