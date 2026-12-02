@@ -169,6 +169,19 @@ if sel merge_five_value_flags; then
   else fail "merge_five_value_flags: rc=$RC line1='$L1' line2='$L2', want the merge form's block"; fi
 fi
 
+# an attached value (`--repo=o/r`, `-R=o/r`) before `merge` is a merge form: blocked, and the 2nd run latches. The
+# control with the flag AFTER merge was already blocked; `pr view` with the same flag stays allowed.
+for row in 'gh pr --repo=o/r merge 5' 'gh pr -R=o/r merge 5' 'gh pr --repo=o/r --squash merge 5' 'gh pr merge 5 --repo=o/r'; do
+  n="merge_attached_value[$row]"
+  if sel "$n"; then
+    reset; run "$row"; r1=$RC; l1=0; latched && l1=1
+    run "$row"; r2=$RC; l2=0; latched && l2=1
+    if [ "$r1" -eq 2 ] && [ "$r2" -eq 2 ] && [ "$l1" -eq 0 ] && [ "$l2" -eq 1 ]; then ok "$n"
+    else fail "$n: rc $r1/$r2 latched after 1st=$l1 after 2nd=$l2, want 2/2 and a latch on the 2nd (stderr: $ERR)"; fi
+  fi
+done
+alw 'merge_attached_value_view_allowed' 'gh pr --repo=o/r view 5'
+
 # ---- strikes ----
 if sel strike_second_latches; then
   reset; run 'gh pr merge 5 --repo acme/api --squash'; r1=$RC; l1=0; latched && l1=1
