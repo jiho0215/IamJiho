@@ -20,8 +20,12 @@ _gp_norm() {
   local p="$1"
   case "$p" in "~") p="$HOME" ;; "~/"*|"~\\"*) p="$HOME/${p:2}" ;; esac
   p=$(_hook_norm "$(hook_abs "$p")")
-  # a case-insensitive default filesystem (Windows, macOS): fold. DEVFW_TEST_OSTYPE (tests) stands in for $OSTYPE
-  case "${DEVFW_TEST_OSTYPE:-${OSTYPE:-}}" in msys*|cygwin*|darwin*) p="${p,,}" ;; esac
+  # a case-insensitive default filesystem (Windows, macOS): fold. DEVFW_TEST_OSTYPE (tests) can only ADD the fold (a
+  # test seam can only make a hook stricter): the real $OSTYPE folds whatever the knob says, so it never un-folds
+  local f=0
+  case "${OSTYPE:-}" in msys*|cygwin*|darwin*) f=1 ;; esac
+  case "${DEVFW_TEST_OSTYPE:-}" in msys*|cygwin*|darwin*) f=1 ;; esac
+  [ "$f" -eq 0 ] || p="${p,,}"
   case "$p" in /*|[A-Za-z]:/*) ;; *) p="/$p" ;; esac
   printf '%s\n' "$p"
 }

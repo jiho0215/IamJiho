@@ -15,7 +15,8 @@ HOOK_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # A hooks.json timeout does not block (fail-open), so each hook run has ONE budget, strictly below its hooks.json
 # timeout (>= 5 s margin for local node/jq/git work), counted from when this library is sourced. Every network call
 # goes through hook_net, which bounds it by min(its per-call bound, the time left). No time left before a call
-# blocks. DEVFW_HOOK_BUDGET overrides the budget (tests; user-controlled, like DEVFW_HOOK_NET_TIMEOUT).
+# blocks. DEVFW_HOOK_BUDGET (tests) can only LOWER the budget: a value above the hook's declared budget is ignored, so
+# no environment can push a hook past its hooks.json timeout (a test seam can only make a hook stricter).
 _hook_now_ms() {  # sets HOOK_NOW_MS (epoch milliseconds)
   local r="${EPOCHREALTIME:-}"
   if [ -n "$r" ]; then r="${r//[.,]/}"; HOOK_NOW_MS=$(( 10#${r:0:${#r}-3} ))
@@ -23,7 +24,9 @@ _hook_now_ms() {  # sets HOOK_NOW_MS (epoch milliseconds)
 }
 _hook_set_budget() {  # _hook_set_budget <seconds>
   HOOK_BUDGET="$1"
-  [[ "${DEVFW_HOOK_BUDGET:-}" =~ ^[0-9]+$ ]] && HOOK_BUDGET="$DEVFW_HOOK_BUDGET"
+  if [[ "${DEVFW_HOOK_BUDGET:-}" =~ ^[0-9]{1,6}$ ]] && [ $(( 10#$DEVFW_HOOK_BUDGET )) -lt "$HOOK_BUDGET" ]; then
+    HOOK_BUDGET=$(( 10#$DEVFW_HOOK_BUDGET ))
+  fi
   export HOOK_DEADLINE_MS=$(( HOOK_START_MS + HOOK_BUDGET * 1000 ))
 }
 _hook_now_ms; HOOK_START_MS=$HOOK_NOW_MS

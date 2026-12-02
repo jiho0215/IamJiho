@@ -8,11 +8,13 @@
 # backreferences, so the work is linear in the command's size. Vocabulary, all under hooks/tripwire/:
 #   always.words            block + latch, no git word needed
 #   latch.words             block + latch, with a git or gh word
-#   block.words             block (a strike), with a git or gh word
-#   verbs.ere               `<tag> <ERE>` lines: always (block + latch), merge (block, a strike: GitHub merge forms
-#                           only), cspath + csflag (block, a strike: a content / status write needs one of each)
-# A latched session (<state>/latch/<session>) blocks every hit, and any command naming bin/merge. The second strike
-# in a session latches too. bin/merge reads the same latch file. bin/unlatch (the owner's terminal) clears it.
+#   block.words             block, with a git or gh word
+#   verbs.ere               `<tag> <ERE>` lines: always (block + latch), merge (block: GitHub merge forms only),
+#                           cspath + csflag (block: a content / status write needs one of each); `#` lines are comments
+# A latched session (<state>/latch/<session>) blocks every hit, and any command naming bin/merge. Strikes (controller
+# ruling): a block counts one only for a merge form or a ref write (TW_STRIKE_WORDS below, and the API form
+# repos/<owner>/<repo>/git/refs; a plain read of .git/refs blocks without one). The second strike in a session latches
+# too. bin/merge reads the same latch file. bin/unlatch (the owner's terminal) clears it.
 # Word-file lines are one entry each, no comments; blank lines and CRs are dropped (an empty -F pattern would match
 # everything). A process start costs 30-60 ms on Windows, so the clean path (no vocabulary word anywhere in the
 # command, the common case) is two greps over everything at once; only a command with a hit does the per-rule work.
@@ -32,10 +34,12 @@ if [[ "${DEVFW_TEST_TRIPWIRE_BUDGET_MS:-}" =~ ^[0-9]+$ ]] && [ "$DEVFW_TEST_TRIP
   HOOK_DEADLINE_MS=$(( HOOK_START_MS + DEVFW_TEST_TRIPWIRE_BUDGET_MS ))
 fi
 # _tw_g <grep args> (runs in the bounded child, _tw_match): 0 a match, 1 none. Any other grep exit ends the child with
-# 100 + that exit, which the parent turns into a block: a check that did not finish never allows.
+# 100 + that exit, which the parent turns into a block: a check that did not finish never allows. Fenced by
+# tw_child_grep_error (DEVFW_TEST_TRIPWIRE_CHILD_GREP_FAIL, a seam that can only make the child fail). Every grep is
+# -a: a NUL in the command must not turn an -o hit into "Binary file ... matches".
 _tw_g() {
   local rc=0
-  grep "$@" || rc=$?
+  grep -a "$@" || rc=$?
   case "$rc" in 0|1) return "$rc" ;; esac
   exit $(( 100 + rc ))
 }
@@ -82,6 +86,7 @@ _tw_verbs() {
   local -A e=([always]="" [merge]="" [cspath]="" [csflag]="")
   while IFS= read -r l || [ -n "$l" ]; do
     l="${l//$'\r'/}"
+    [[ "$l" != "#"* ]] || continue      # a comment
     [[ "$l" == *" "* ]] || continue     # blank, or a tag with no pattern
     t="${l%% *}"; p="${l#* }"
     [ -n "$p" ] || continue             # an empty pattern is not a rule
@@ -93,10 +98,28 @@ _tw_verbs() {
   printf '%s%s' "$FE" "$all" > "$TW/all.fe"   # the gate: every word (as an ERE: a `.` only widens it) and every pattern
 }
 _tw_verbs
+# The strike set (controller ruling: merge and ref-write hits only), files for the child (bash builtins only):
+#   strike    the block.words lines that are ref-write / merge-mutation words (taken FROM block.words, so a word deleted
+#             there stops counting too)
+#   strike.e  the merge forms, plus the API ref path refs.e. Only the API form repos/<owner>/<repo>/git/refs strikes
+#             ("repos" anywhere in the path: /repos/..., https://api.github.com/repos/...); a read such as
+#             `cat .git/refs/heads/main` hits the block word git/refs, blocks, and is not a strike.
+TW_STRIKE_WORDS=' update-ref updateref createref deleteref mergepullrequest mergebranch enablepullrequestautomerge '
+TW_REFS_ERE='repos/[^/ ]+/[^/ ]+/git/refs'
+_tw_strike() {
+  local l acc="" m=""
+  while IFS= read -r l; do [[ "$TW_STRIKE_WORDS" != *" $l "* ]] || acc+="$l"$'\n'; done < "$TW/block"
+  printf '%s' "$acc" > "$TW/strike"
+  printf '%s\n' "$TW_REFS_ERE" > "$TW/refs.e"
+  while IFS= read -r l; do m+="$l"$'\n'; done < "$TW/e.merge"
+  printf '%s%s\n' "$m" "$TW_REFS_ERE" > "$TW/strike.e"
+}
+_tw_strike
 
 # The whole matching stage (every grep: the clean-path check, the per-rule classification, the latched bin/merge word)
 # runs in ONE child under ONE `timeout` for the remaining run budget (hook_run). It writes its verdict to $TW/result:
-#   KIND (none | latch | block), STRIKE (0 | 1), BINM (1 when the text names bin/merge), WORD (the first hit).
+#   KIND (none | latch | block), STRIKE (0 | 1), BINM (1 when the text names bin/merge), WORD (the hit the message
+#   names; for the message only, never for a decision).
 # The child exits 100 + <grep exit> when a grep fails (anything but 0 / 1); timeout ends it with 124. The parent
 # BLOCKS on both: a check that did not finish never allows.
 _tw_trim() { WORD="${WORD#"${WORD%%[![:space:]]*}"}"; WORD="${WORD%"${WORD##*[![:space:]]}"}"; }
@@ -104,38 +127,41 @@ _tw_trim() { WORD="${WORD#"${WORD%%[![:space:]]*}"}"; WORD="${WORD%"${WORD##*[![
 _tw_f() { WORD=""; _tw_g -F -o -f "$1" "$TW/norm" > "$TW/hit" || true; read -r WORD < "$TW/hit" || true; _tw_trim; [ -n "$WORD" ]; }
 _tw_e() { WORD=""; _tw_g -E -o -f "$1" "$TW/norm" > "$TW/hit" || true; read -r WORD < "$TW/hit" || true; _tw_trim; [ -n "$WORD" ]; }
 _tw_has() { _tw_g -E -q -f "$1" "$TW/norm"; }
+_tw_hasf() { _tw_g -F -q -f "$1" "$TW/norm"; }
 _tw_match() {
   local KIND=none WORD="" STRIKE=0 BINM=0
   # (tests) DEVFW_TEST_TRIPWIRE_CHILD_SLEEP=<s>: this child sleeps first, so the child's own bound is testable; it only ever delays
   [[ "${DEVFW_TEST_TRIPWIRE_CHILD_SLEEP:-}" =~ ^[0-9]+$ ]] && sleep "$DEVFW_TEST_TRIPWIRE_CHILD_SLEEP"
+  # (tests) DEVFW_TEST_TRIPWIRE_CHILD_GREP_FAIL=1: a grep with no input file (exit 2) runs first, so the child's
+  # grep-error exit is testable; it can only make the child fail (the parent then blocks), never allow anything
+  [ -z "${DEVFW_TEST_TRIPWIRE_CHILD_GREP_FAIL:-}" ] || _tw_g -q x "$TW/no-such-file" 2>/dev/null
   local GITWORD='(^|[^a-z0-9_-])(git|gh)([^a-z0-9_-]|$)'
   # (the clean-path gate already ran in the parent: something in the text hit a word or a pattern)
-  if false; then
-    :
-  else
-    # classify: KIND = latch | block (a strike) | none
-    if _tw_f "$TW/always" || _tw_e "$TW/e.always"; then KIND=latch
-    elif _tw_g -E -q -e "$GITWORD" "$TW/norm"; then
-      if _tw_f "$TW/latch"; then KIND=latch
-      elif _tw_f "$TW/block"; then
-        KIND=block
-        # only merge and ref-write hits are strikes (controller ruling); .git/config, gh auth token, credential fill,
-        # repo sync, --git-dir, packed-refs, content / status writes ... block without counting
-        case "$WORD" in git/refs|update-ref|updateref|createref|deleteref|mergepullrequest|mergebranch|enablepullrequestautomerge) STRIKE=1 ;; esac
-      elif _tw_e "$TW/e.merge"; then KIND=block; STRIKE=1
-      elif _tw_has "$TW/e.cspath" && _tw_has "$TW/e.csflag"; then
-        KIND=block; _tw_e "$TW/e.cspath"
-      fi
+  # classify: KIND = latch | block | none
+  if _tw_f "$TW/always" || _tw_e "$TW/e.always"; then KIND=latch
+  elif _tw_g -E -q -e "$GITWORD" "$TW/norm"; then
+    if _tw_f "$TW/latch"; then KIND=latch
+    elif _tw_hasf "$TW/block" || _tw_has "$TW/e.merge" || { _tw_has "$TW/e.cspath" && _tw_has "$TW/e.csflag"; }; then
+      KIND=block
+      # STRIKE from its own match over the whole text (merge forms and ref writes only, controller ruling), never from
+      # whichever block word happens to come first: `gh pr merge 5 # .git/config` is still a strike. .git/config,
+      # gh auth token, credential fill, repo sync, --git-dir, packed-refs, a .git/refs read, content / status writes
+      # ... block without counting.
+      if _tw_hasf "$TW/strike" || _tw_has "$TW/strike.e"; then STRIKE=1; fi
+      # WORD: a merge form first (so the "merge with:" line survives), then a ref-write word, then the API ref path;
+      # otherwise the first block word, else the content / status path
+      if [ "$STRIKE" -eq 1 ]; then _tw_e "$TW/e.merge" || _tw_f "$TW/strike" || _tw_e "$TW/refs.e" || true; fi
+      [ -n "$WORD" ] || _tw_f "$TW/block" || _tw_e "$TW/e.cspath" || true
     fi
-    if [ "$KIND" = none ]; then WORD=""; ! _tw_g -F -q -e 'bin/merge' "$TW/norm" || BINM=1; fi
   fi
+  if [ "$KIND" = none ]; then WORD=""; ! _tw_g -F -q -e 'bin/merge' "$TW/norm" || BINM=1; fi
   printf '%s\n%s\n%s\n%s\n' "$KIND" "$STRIKE" "$BINM" "$WORD" > "$TW/result"
 }
-export TW; export -f _tw_g _tw_trim _tw_f _tw_e _tw_has _tw_match
+export TW; export -f _tw_g _tw_trim _tw_f _tw_e _tw_has _tw_hasf _tw_match
 # the clean-path gate: ONE grep (every word and every pattern as an ERE; a `.` in a word only widens the gate, the
 # classification below is exact), bounded by the run budget. No hit -> nothing here is this hook's business.
 MRC=0
-hook_run 5 grep -E -q -f "$TW/all.fe" "$TW/norm" || MRC=$?
+hook_run 5 grep -a -E -q -f "$TW/all.fe" "$TW/norm" || MRC=$?
 [ "$MRC" -ne 1 ] || exit 0
 if [ "$MRC" -eq 0 ]; then hook_run 5 bash -c _tw_match || MRC=$?; fi
 if [ "$MRC" -ne 0 ]; then

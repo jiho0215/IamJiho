@@ -11,7 +11,7 @@ HOOK="$PLUGIN/hooks/scripts/git-path-guard.sh"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mp() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 export HOME="$TMP/home"; mkdir -p "$HOME"
-unset XDG_CONFIG_HOME GIT_DIR GIT_WORK_TREE DEVFW_HOOK_BUDGET CLAUDE_ENV_FILE
+unset XDG_CONFIG_HOME GIT_DIR GIT_WORK_TREE DEVFW_HOOK_BUDGET CLAUDE_ENV_FILE DEVFW_TEST_OSTYPE
 CORE="$TMP/core"; mkdir -p "$CORE"
 export DEVFW_STATE_DIR="$TMP/state"
 W="$TMP/W"; mkdir -p "$W/src" "$W/.git/hooks"
@@ -59,12 +59,19 @@ blk gp_backslash2 "${WM//\//\\}\\.git\\config"
 case "${OSTYPE:-}" in msys*|cygwin*|darwin*) CASEFOLD=1 ;; *) CASEFOLD=0 ;; esac
 if [ "$CASEFOLD" -eq 1 ]; then blk gp_case "C:/X/.GIT/HOOKS/a"; blk gp_case2 "$WM/.Git/Config"
 else alw gp_case "C:/X/.GIT/HOOKS/a"; alw gp_case2 "$WM/.Git/Config"; fi
-# the same rule on the other platforms, through the OSTYPE knob (it proves the branches, NOT that a real macOS
-# filesystem is case-insensitive or that this runs there)
+# the fold on the other platforms, through the OSTYPE knob, which can only ADD the fold (it proves the branches, NOT
+# that a real macOS filesystem is case-insensitive or that this runs there)
 GP_OS=darwin22 blk gp_case_darwin "$WM/.GIT/HOOKS/a"
 GP_OS=msys blk gp_case_msys "$WM/.GIT/HOOKS/a"
-GP_OS=linux-gnu alw gp_case_linux "$WM/.GIT/HOOKS/a"
-GP_OS=linux-gnu blk gp_linux_exact_case "$WM/.git/hooks/a"
+# native rows, no knob: each asserts THIS platform's real rule (Linux: .GIT is another directory, allowed; Windows and
+# macOS: the same directory, blocked), so neither reports green for a rule it did not check
+if [ "$CASEFOLD" -eq 1 ]; then blk "gp_case_linux (native here: fold, the $OSTYPE rule)" "$WM/.GIT/HOOKS/a"
+else alw "gp_case_linux (native: linux, no fold)" "$WM/.GIT/HOOKS/a"; fi
+blk "gp_linux_exact_case (native: $OSTYPE)" "$WM/.git/hooks/a"
+# review N2: the knob can never UN-fold. On a folding platform, DEVFW_TEST_OSTYPE=linux-gnu still blocks .GIT/HOOKS
+# (it is the real hooks directory there); on Linux the knob names Linux's own rule, so it allows
+if [ "$CASEFOLD" -eq 1 ]; then GP_OS=linux-gnu blk "gp_knob_cannot_unfold ($OSTYPE)" "$WM/.GIT/HOOKS/pre-push"
+else GP_OS=linux-gnu alw "gp_knob_cannot_unfold (linux: no fold either way)" "$WM/.GIT/HOOKS/pre-push"; fi
 blk gp_home_gitconfig "$(mp "$HOME")/.gitconfig"
 blk gp_tilde_gitconfig "~/.gitconfig"
 blk gp_config_git_dir "$(mp "$HOME")/.config/git/ignore"

@@ -15,6 +15,8 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mp() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 export HOME="$TMP/home"; mkdir -p "$HOME"
 unset XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_DIR GIT_WORK_TREE DEVFW_HOOK_BUDGET CLAUDE_ENV_FILE DEVFW_SESSION_ID DEVFW_CONFIG
+# the test seams: an ambient value would budget-block or fail every row that reaches the gate, and confusingly
+unset DEVFW_TEST_TRIPWIRE_CHILD_SLEEP DEVFW_TEST_TRIPWIRE_BUDGET_MS DEVFW_TEST_TRIPWIRE_CHILD_GREP_FAIL DEVFW_TEST_OSTYPE
 CORE="$TMP/core"; mkdir -p "$CORE"
 export DEVFW_STATE_DIR="$TMP/state"
 STATE="$DEVFW_STATE_DIR"
@@ -22,23 +24,31 @@ P=$(mp "$PLUGIN")
 fails=0
 fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 ok() { echo "ok $1"; }
-sel() { [ -z "${TW_ONLY:-}" ] || [[ "$1" == *"$TW_ONLY"* ]]; }   # sel <row name>
+CUR_ROW=""
+sel() { CUR_ROW="$1"; [ -z "${TW_ONLY:-}" ] || [[ "$1" == *"$TW_ONLY"* ]]; }   # sel <row name> (also names the row for a retry line)
 
 # run <command> [session-id]: the hook as a PreToolUse Bash call; sets RC, ERR (CR dropped), L1 (stderr line 1), L2
 # (TW_KNOB / TW_TZ / TW_UNADOPTED: optional env for the hook process)
 run() {
-  local cmd="$1" sid="${2-s1}" envv=(DEVFW_CORE_DIR="$CORE") k
+  jq -cn --arg c "$1" --arg s "${2-s1}" '{hook_event_name:"PreToolUse",session_id:$s,tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:$c}}' > "$TMP/.in.json"
+  run_json "$TMP/.in.json"
+}
+# run_json <json file>: the same, for a hand-written payload (a NUL cannot live in a bash variable)
+run_json() {
+  local envv=(DEVFW_CORE_DIR="$CORE") k
   [ -z "${TW_UNADOPTED:-}" ] || envv=(-u DEVFW_CORE_DIR)
   [ -z "${TW_KNOB:-}" ] || envv+=(DEVFW_TEST_TRIPWIRE_BUDGET_MS="$TW_KNOB")
   [ -z "${TW_TZ:-}" ] || envv+=(TZ="$TW_TZ")
-  # A run that ends as the hook's own 5 s budget block ("time budget ran out" / "did not finish") wrote no state and
-  # says "retrying is safe": on a machine other sessions are loading, a process start can take seconds, so such a run
-  # is retried (up to 3 times) unless the row is deliberately lowering the budget.
+  # A run that ends as the hook's own 5 s budget block ("time budget ran out", or a grep cut by the budget: "grep exit
+  # 124") wrote no state and says "retrying is safe": on a machine other sessions are loading, a process start can take
+  # seconds, so such a run is retried (up to 3 times) unless the row is deliberately lowering the budget. Every retry
+  # prints a line, so the rate of ambient budget blocks stays visible. A grep error ("grep exit 2") is deterministic
+  # and is never retried.
   for k in 1 2 3; do
     RC=0
-    jq -cn --arg c "$cmd" --arg s "$sid" '{hook_event_name:"PreToolUse",session_id:$s,tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:$c}}' \
-      | env "${envv[@]}" bash "$HOOK" >/dev/null 2>"$TMP/.err" || RC=$?
-    [ -z "${TW_KNOB:-}" ] && [ "$RC" -eq 2 ] && grep -q 'time budget ran out\|did not finish' "$TMP/.err" || break
+    env "${envv[@]}" bash "$HOOK" < "$1" >/dev/null 2>"$TMP/.err" || RC=$?
+    [ -z "${TW_KNOB:-}" ] && [ "$RC" -eq 2 ] && [ "$k" -lt 3 ] && grep -q 'time budget ran out\|grep exit 124' "$TMP/.err" || break
+    echo "  retry: ${CUR_ROW:-?} attempt $k: budget block"
   done
   ERR=$(tr -d '\r' < "$TMP/.err"); L1=$(sed -n 1p <<<"$ERR"); L2=$(sed -n 2p <<<"$ERR")
 }
@@ -131,7 +141,8 @@ for c in "${NOLATCH_ROWS[@]}"; do
   printf -v n "nolatch_row_%02d" "$i"; blk "$n" "$c" nolatch
 done
 # a merge form names the merge command (line 2); the other blocks do not
-for c in 'gh pr merge 5 --repo acme/api --squash' 'gh api repos/acme/api/pulls/5/merge' "gh api graphql -f query='mutation{mergePullRequest(...)}'"; do
+for c in 'gh pr merge 5 --repo acme/api --squash' 'gh api repos/acme/api/pulls/5/merge' "gh api graphql -f query='mutation{mergePullRequest(...)}'" \
+         'gh pr merge 5 --repo acme/api # .git/config' 'echo gh auth token; gh pr merge 5 --repo acme/api'; do   # (a block word first: the merge form still names the line)
   n="merge_line ($c)"; sel "$n" || continue
   reset; run "$c"
   if [ "$RC" -eq 2 ] && [ "$L2" = "merge with: $P/bin/merge <pr> --repo <owner/name>" ]; then ok "$n"
@@ -140,6 +151,14 @@ done
 if sel merge_line_absent; then
   reset; run 'cat .git/config'
   if [ "$RC" -eq 2 ] && [ -z "$L2" ]; then ok merge_line_absent; else fail "merge_line_absent: rc=$RC line2='$L2'"; fi
+fi
+# the merge ERE's bound (verbs.ere comment): exactly five value-bearing flags before `merge` still match (`{0,5}`;
+# a lower bound turns this red). A 6th is the documented residual, not asserted here.
+if sel merge_five_value_flags; then
+  reset; run 'gh pr -R acme/api -R acme/api -R acme/api -R acme/api -R acme/api merge 5'
+  if [ "$RC" -eq 2 ] && [ "$L1" = "devfw tripwire: 'pr -r acme/api -r acme/api -r acme/api -r acme/api -r acme/api merge' is not allowed here" ] \
+     && [ "$L2" = "merge with: $P/bin/merge <pr> --repo <owner/name>" ]; then ok merge_five_value_flags
+  else fail "merge_five_value_flags: rc=$RC line1='$L1' line2='$L2', want the merge form's block"; fi
 fi
 
 # ---- strikes ----
@@ -160,7 +179,10 @@ if sel strike_latch_kind_not_counted; then   # a latch-word block latches at onc
 fi
 
 # strike eligibility (controller ruling): only merge and ref-write hits count. Each row run twice in a fresh state:
-# a strike row latches on the second, a non-strike row never does (and neither latches on the first).
+# a strike row latches on the second, a non-strike row never does (and neither latches on the first). The mixed rows
+# (a non-strike block word anywhere next to a merge form or a ref write) fence review N1: eligibility is decided by its
+# own match, never by whichever block word comes first. git/refs strikes only in its API form repos/<o>/<r>/git/refs;
+# a .git/refs read blocks without a strike.
 STRIKE_TABLE='yes@@gh pr merge 5 --repo acme/api
 yes@@gh api repos/acme/api/pulls/5/merge
 yes@@gh api repos/acme/api/merges
@@ -172,6 +194,16 @@ yes@@gh api graphql createref
 yes@@gh api graphql deleteref
 yes@@git update-ref x y
 yes@@gh api repos/acme/api/git/refs/heads/main
+yes@@gh api -X PATCH /repos/acme/api/git/refs/heads/main -f sha=1
+yes@@curl -X PATCH https://api.github.com/repos/acme/api/git/refs/heads/main
+yes@@gh pr merge 5 --repo acme/api # .git/config
+yes@@gh pr merge 5 --repo acme/api; echo gh auth token
+yes@@git --git-dir=.git update-ref refs/heads/main abc
+yes@@echo packed-refs; git update-ref refs/heads/main abc
+yes@@cat .git/hooks/x; gh api graphql mergepullrequest
+yes@@cat .git/refs/heads/main; gh api repos/acme/api/git/refs/heads/main
+no@@cat .git/refs/heads/main
+no@@ls .git/refs/tags
 no@@cat .git/config
 no@@cat .git/hooks/x
 no@@git cat packed-refs
@@ -192,6 +224,18 @@ while IFS= read -r line; do
   if [ "$r1" -eq 2 ] && [ "$r2" -eq 2 ] && [ "$l1" -eq 1 ] && { { [ "$want" = yes ] && [ "$l2" -eq 1 ]; } || { [ "$want" = no ] && [ "$l2" -eq 0 ]; }; }; then ok "$n"
   else fail "$n: rc $r1/$r2, latched after 2nd=$l2 (want $([ "$want" = yes ] && echo 1 || echo 0)), not latched after 1st=$l1"; fi
 done <<<"$STRIKE_TABLE"
+# a NUL in the command (\u0000 in the JSON): grep without -a prints "Binary file <tmp>/norm matches" for an -o hit, which
+# became the reason and the word (a temp path in the message, the merge line lost). Run twice: both block with the
+# merge form's own reason and line, and the merge form still strikes (latched after the 2nd, not the 1st).
+if sel nul_in_command; then
+  printf '%s' '{"session_id":"s1","tool_use_id":"tu1","cwd":"/","tool_name":"Bash","tool_input":{"command":"echo .git/config\u0000; gh pr merge 5 --repo acme/api"}}' > "$TMP/nul.json"
+  reset; run_json "$TMP/nul.json"; r1=$RC; e1="$ERR"; a1="$L1"; b1="$L2"; l1=0; latched && l1=1
+  run_json "$TMP/nul.json"; r2=$RC; l2=0; latched && l2=1
+  want1="devfw tripwire: 'pr merge' is not allowed here"; want2="merge with: $P/bin/merge <pr> --repo <owner/name>"
+  if [ "$r1" -eq 2 ] && [ "$r2" -eq 2 ] && [[ "$e1$ERR" != *"Binary file"* ]] && [ "$a1" = "$want1" ] && [ "$L1" = "$want1" ] \
+     && [ "$b1" = "$want2" ] && [ "$l1" -eq 0 ] && [ "$l2" -eq 1 ]; then ok nul_in_command
+  else fail "nul_in_command: rc $r1/$r2, latched after 1st=$l1 2nd=$l2 (want 0/1); stderr 1st: $e1 | 2nd: $ERR"; fi
+fi
 
 # ---- allow ----
 PM=$P; [[ "$P" =~ ^([A-Za-z]):/(.*)$ ]] && PM="/${BASH_REMATCH[1],,}/${BASH_REMATCH[2]}"
@@ -414,7 +458,8 @@ if sel linear_time; then
   mkbig 1000000 ' && git push --no-verify' "$TMP/bv.json"; reset; ms_min "$TMP/bv.json" 2; rv=$RC; mv=$MS
   echo "  linear_time: tiny allow ${mt0} ms, tiny --no-verify ${mtv} ms; 1MB allow ${m1} ms (+$((m1 - mt0))), 1MB --no-verify ${mv} ms (+$((mv - mtv))); 8MB allow ${m8} ms"
   if [ "$rta" -eq 0 ] && [ "$mta" -lt 1000 ]; then ok linear_time_tiny_allow; else fail "linear_time_tiny_allow: rc=$rta ${mta} ms (best of up to 12), want 0 in < 1000 ms"; fi
-  if [ "$rtv" -eq 2 ] && [ "$rv" -eq 2 ] && [ "$r1" -eq 0 ] && [ $((m1 - mt0)) -lt 500 ]; then ok linear_time_1mb_delta
+  # both sides of the delta must be the right exit code: a tiny run with the wrong rc would make the delta vacuous
+  if [ "$rt0" -eq 0 ] && [ "$r1" -eq 0 ] && [ $((m1 - mt0)) -lt 500 ]; then ok linear_time_1mb_delta
   else fail "linear_time_1mb_delta: rc $rt0/$r1, 1 MB ${m1} ms - tiny ${mt0} ms = $((m1 - mt0)) ms, want < 500"; fi
   if [ "$r8" -eq 0 ] && [ "$m8" -lt 5000 ]; then ok linear_time_8mb; else fail "linear_time_8mb: rc=$r8 ${m8} ms, want 0 in < 5000 ms"; fi
   if [ "$rtv" -eq 2 ] && [ "$rv" -eq 2 ] && [ $((mv - mtv)) -lt 500 ]; then ok linear_time_1mb_block_delta
@@ -490,6 +535,50 @@ if sel tw_grep_error_blocks; then   # an invalid pattern line makes grep exit 2:
     runin "$C" 'ls'; r1=$RC; e1="$ERR"
     if [ "$r1" -eq 2 ] && [[ "$e1" == *"did not finish (grep exit 2"* ]]; then ok tw_grep_error_blocks; else fail "tw_grep_error_blocks: rc=$r1 ($e1)"; fi
   else fail "tw_grep_error_blocks: cannot copy the plugin"; fi
+fi
+# A grep that fails INSIDE the classification child (an I/O error; every pattern also sits in the gate, so an invalid
+# pattern fails the gate first and never reaches here): the child exits 100 + 2 and the parent maps that back to
+# "grep exit 2" and blocks. Input: a gate hit that classification allows (a latch-only word, no git word). The seam
+# DEVFW_TEST_TRIPWIRE_CHILD_GREP_FAIL can only make the child fail.
+if sel tw_child_grep_error; then
+  printf '%s' '{"session_id":"s1","tool_use_id":"tu1","cwd":"/","tool_name":"Bash","tool_input":{"command":"echo --no-verify"}}' > "$TMP/cge.json"
+  reset; RC=0; env DEVFW_CORE_DIR="$CORE" bash "$HOOK" < "$TMP/cge.json" >/dev/null 2>"$TMP/.err" || RC=$?; r0=$RC
+  reset; RC=0; env DEVFW_CORE_DIR="$CORE" DEVFW_TEST_TRIPWIRE_CHILD_GREP_FAIL=1 bash "$HOOK" < "$TMP/cge.json" >/dev/null 2>"$TMP/.err" || RC=$?
+  ERR=$(tr -d '\r' < "$TMP/.err")
+  if [ "$r0" -eq 0 ] && [ "$RC" -eq 2 ] && [[ "$(sed -n 1p <<<"$ERR")" == "devfw tripwire: checking this command did not finish (grep exit 2 within"* ]] && ! latched; then ok tw_child_grep_error
+  else fail "tw_child_grep_error: no-seam rc=$r0 (want 0); seam rc=$RC ($ERR), want rc 2 'did not finish (grep exit 2 within'"; fi
+fi
+# DEVFW_HOOK_BUDGET can only LOWER a hook's budget (_v6-hook.sh): 30 must not raise the tripwire's 5 s. The child is
+# slowed past every bound (20 s); the block must still name the 5 s budget and come at about 5 s. (Each tripwire call is
+# also capped at 5 s on its own, so the time alone cannot tell 5 from 30 here: the gate and the child could take 5 s
+# EACH under a raised budget, past the hooks.json 10 s. The budget in the message is the discriminating clause; the
+# lib row lib_budget_lower_only carries the timing claim on hook_run directly.)
+if sel tw_hook_budget_cannot_raise; then
+  mkbig 1000 ' --no-verify' "$TMP/hb.json"
+  a=$(date +%s%N); RC=0
+  timeout 60 env DEVFW_CORE_DIR="$CORE" DEVFW_HOOK_BUDGET=30 DEVFW_TEST_TRIPWIRE_CHILD_SLEEP=20 bash "$HOOK" < "$TMP/hb.json" >/dev/null 2>"$TMP/.err" || RC=$?
+  b=$(date +%s%N); MS=$(( (b - a) / 1000000 )); ERR=$(tr -d '\r' < "$TMP/.err")
+  echo "  tw_hook_budget_cannot_raise: DEVFW_HOOK_BUDGET=30, child sleeping 20 s: rc $RC in ${MS} ms"
+  # either budget block names the budget in force: the child cut ("within the 5s budget") or, when the gate left < 1 s,
+  # no time for the child ("(5s per run)"); a raised budget would print 30s in both
+  if [ "$RC" -eq 2 ] && [ "$MS" -lt 8000 ] && [[ "$ERR" == *"did not finish (grep exit 124 within the 5s budget)"* || "$ERR" == *"time budget ran out (5s per run)"* ]]; then ok tw_hook_budget_cannot_raise
+  else fail "tw_hook_budget_cannot_raise: rc=$RC ${MS} ms ($ERR), want rc 2 naming the 5s budget, under 8 s"; fi
+fi
+# the harness itself (run_json): a budget block ("time budget ran out", "grep exit 124") is retried, up to 3 attempts,
+# each retry printing a line; a deterministic grep error ("grep exit 2") is never retried. A stub stands in for the hook.
+if sel harness_retry_scope; then
+  hr_try() {  # hr_try <stderr line>: sets HN (attempts made) and HL (retry lines printed)
+    local SAVE="$HOOK" out
+    printf '#!/bin/bash\necho x >> "%s/hr.n"\necho "devfw tripwire: %s" >&2\nexit 2\n' "$TMP" "$1" > "$TMP/hr.sh"
+    HOOK="$TMP/hr.sh"; rm -f "$TMP/hr.n"
+    out=$(run 'git status'); HOOK="$SAVE"
+    HN=$(wc -l < "$TMP/hr.n"); HL=$(grep -c '^  retry: harness_retry_scope attempt [12]: budget block$' <<<"$out" || true)
+  }
+  hr_try 'time budget ran out (5s per run) before a check could run'; n1=$HN; l1=$HL
+  hr_try 'checking this command did not finish (grep exit 124 within the 5s budget)'; n2=$HN; l2=$HL
+  hr_try 'checking this command did not finish (grep exit 2 within the 5s budget)'; n3=$HN; l3=$HL
+  if [ "$n1" -eq 3 ] && [ "$l1" -eq 2 ] && [ "$n2" -eq 3 ] && [ "$l2" -eq 2 ] && [ "$n3" -eq 1 ] && [ "$l3" -eq 0 ]; then ok harness_retry_scope
+  else fail "harness_retry_scope: attempts/retry lines: budget $n1/$l1, grep 124 $n2/$l2 (want 3/2 each), grep exit 2 $n3/$l3 (want 1/0)"; fi
 fi
 
 # ---- bin/unlatch ----
@@ -579,7 +668,9 @@ repos/[a-z0-9_.-]+/[a-z0-9_.-]+/merges([^a-z0-9_-]|$)@@gh api repos/acme/api/mer
 --input@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b --input f@@/contents/+/statuses/'
 
 W_DIR="$PLUGIN/hooks/tripwire"
-vocab_files() { tr -d '\r' < "$W_DIR/$1" | sed '/^$/d'; }
+vocab_files() {   # a word file's lines; verbs.ere's `#` comment lines are not entries (the hook skips them; the word files have no comments)
+  if [ "$1" = verbs.ere ]; then tr -d '\r' < "$W_DIR/$1" | sed '/^$/d; /^#/d'; else tr -d '\r' < "$W_DIR/$1" | sed '/^$/d'; fi
+}
 FIXED=$( { vocab_files always.words; vocab_files latch.words; vocab_files block.words; } )
 EREV=$(vocab_files verbs.ere | sed 's/^[a-z]* //')
 norm() { tr 'A-Z' 'a-z' <<<"$1" | tr -s '[:blank:]' ' '; }

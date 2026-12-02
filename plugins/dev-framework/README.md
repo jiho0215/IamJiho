@@ -264,8 +264,8 @@ Each item is a path on which a rule above does NOT block. They are accepted resi
    with "command too complex to check in time" (a command with ~120 ordinary calls used to run push-guard,
    claim-guard and plan-edit-guard past their 30 s timeout, which allows the command; now each blocks in ~10.5 s). It
    is not configurable. What remains: a single local step between two ticks is not interrupted (each is one
-   node/jq/git call), and `DEVFW_HOOK_BUDGET` raised past the hook timeout is a fail-open (user-controlled, like the
-   per-call env vars, ruling R10). Cost: on a very slow machine a large ordinary command can block.
+   node/jq/git call). `DEVFW_HOOK_BUDGET` can only lower a hook's budget, never raise it past the declared one.
+   Cost: on a very slow machine a large ordinary command can block.
 3. **`cd` and opaque commands** (rulings R1, R9, R15, R20, R28, R31). A literal `cd <dir>` / `pushd <dir>` is tracked
    within one command; a leading `~`, `~/`, `$HOME` or `${HOME}` reads as `$HOME` (so `cd ~/repo` scopes like the full
    path). For every segment it cannot read exactly, the parser (`lib/hook-cmd.js`) also reports where it runs: dir
