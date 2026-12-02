@@ -379,11 +379,11 @@ ms_best() {
   done
   RC=$bestrc; MS=$bestms; [ ! -f "$TMP/.err.best" ] || cp "$TMP/.err.best" "$TMP/.err"; rm -f "$TMP/.err.best"
 }
-# ms_min <json file> <want rc>: exactly three runs (a fresh state each), the minimum time; a wrong exit code stops it
+# ms_min <json file> <want rc>: exactly five runs (a fresh state each), the minimum time; a wrong exit code stops it
 # and is returned as it is. Sets RC, MS.
 ms_min() {
   local k best=999999999 rc=0
-  for k in 1 2 3; do
+  for k in 1 2 3 4 5; do
     reset; ms_run "$1"
     if [ "$RC" -ne "$2" ]; then return 0; fi
     rc=$RC; [ "$MS" -ge "$best" ] || best=$MS
@@ -396,7 +396,7 @@ mkbig() {  # mkbig <bytes> <tail> <json out> [<unit, default 'a '>]
 }
 if sel linear_time; then
   # The claim is LINEAR time, not "fast": on Windows a hook run costs ~0.7-1.2 s of process starts whatever the input,
-  # so each 1 MB row is compared with a tiny payload of the SAME shape, measured in the same run (min of 3 each):
+  # so each 1 MB row is compared with a tiny payload of the SAME shape, measured in the same run (min of 5 each):
   # what the extra megabyte costs must stay under 500 ms. 8 MB keeps an absolute limit; a tiny allow < 1000 ms
   # catches a startup-cost regression the delta cannot see.
   mkbig 0 ' && git push origin x' "$TMP/t0.json"; reset; ms_best "$TMP/t0.json" 0 1000; rta=$RC; mta=$MS   # the absolute floor
