@@ -243,12 +243,12 @@ session, time window and hook family. Merging goes through `bin/merge`, which ru
 | PreToolUse Edit family | `git-path-guard.sh` | 10 s | The Edit tools may not write `.git/hooks`, `.git/refs`, `.git/config`, `.git/packed-refs`, `~/.gitconfig`, `~/.config/git/`, the state dir, or this session's env file | **Enforced** for tool writes |
 | git `pre-push` / `reference-transaction` / `pre-commit` | `hooks/git/dispatch.sh` with `hooks/git/rules/*.sh` (installed by `bin/git-hooks`) | none (git runs them) | `pre-push`: no force or delete, the default branch is merged through `bin/merge` and never pushed, a `t/<n>-...` push needs a claim and no `needs-ack`, a plan change in the pushed range needs the lease. `reference-transaction`: creating a `t/<n>-...` branch needs local claim evidence. `pre-commit`: plan changes need the lease, and a commit on a `t/<n>-...` branch needs claim evidence | **Enforced** (no hooks.json timeout applies to them) |
 | PreToolUse Edit family | `plan-edit-guard.sh` | 30 s | Only the lease holder edits the plan (`bin/lease check`, rule 2) | **Enforced** |
-| PreToolUse Bash | `plan-edit-guard.sh` | 30 s | Only the lease holder commits plan changes in core (rule 5) | **Shadow (logs only, Task 10)** |
+| PreToolUse Bash | `plan-edit-guard.sh` | 30 s | Only the lease holder commits plan changes in core (rule 5) | **Shadow (logs only)** |
 | PreToolUse Edit family + Bash | `plan-edit-guard.sh` | 30 s | Subagents never edit the plan (rule 4, gated on a non-empty `agent_id`) | **Convention-backed** until Q2 is measured (see below) |
 | PreToolUse Edit family | `freeze-gate.sh` | 30 s | On a claim branch `t/<n>-<slug>`, a code edit needs the freeze doc committed on that branch to be APPROVED, hash-verified, and cite an `owner-said <n> <path>@<content hash>` comment on issue `<n>` by a trusted author (rules 4-8; hash from `freeze-content-hash.sh`) | **Enforced for Edit/Write/MultiEdit/NotebookEdit; Bash writes are convention** (ruling R26: `cat >`, `sed -i`, `cp` into a code path are not parsed); who typed `owner-said` is convention |
-| PreToolUse Bash | `merge-gate-hook.sh` | 120 s | A `gh pr merge` / `gh api .../pulls/N/merge` call must pass `bin/merge-gate` (superseded by `bin/merge` and the tripwire) | **Shadow (logs only, Task 10)** |
-| PreToolUse Bash | `push-guard.sh` | 30 s | In a managed repo: no force/delete, no push to the default branch, a `t/<n>-...` push needs a claim on origin and no `needs-ack` (superseded by the `pre-push` hook) | **Shadow (logs only, Task 10)** |
-| PreToolUse Bash | `claim-guard.sh` | 30 s | Creating a `t/<n>-<slug>` branch needs a claim for `<n>` on origin (superseded by the `reference-transaction` hook) | **Shadow (logs only, Task 10)** |
+| PreToolUse Bash | `merge-gate-hook.sh` | 120 s | A `gh pr merge` / `gh api .../pulls/N/merge` call must pass `bin/merge-gate` (superseded by `bin/merge` and the tripwire) | **Shadow (logs only)** |
+| PreToolUse Bash | `push-guard.sh` | 30 s | In a managed repo: no force/delete, no push to the default branch, a `t/<n>-...` push needs a claim on origin and no `needs-ack` (superseded by the `pre-push` hook) | **Shadow (logs only)** |
+| PreToolUse Bash | `claim-guard.sh` | 30 s | Creating a `t/<n>-<slug>` branch needs a claim for `<n>` on origin (superseded by the `reference-transaction` hook) | **Shadow (logs only)** |
 | PreToolUse EnterWorktree | (none) | - | Claim check on EnterWorktree | **Not registered**: Q5 (is it hookable) is unmeasured (ruling R5) |
 | Stop | `stop-backstop.sh` | 30 s | When `<git-dir>/devfw/run.json` exists and `bin/stop-check` names a stop code with no matching `devfw/handback.json`, keep the session going once | **Enforced once per stop**; not fail-closed by design |
 
@@ -278,8 +278,15 @@ the command.
    clears the environment, library git clients (libgit2, isomorphic-git, dulwich), and REST with a token obtained
    without the listed words. The first visible attempt latches the session.
 4. **Tripwire vocabulary limits.** The block classes need a `git` or `gh` word in the text.
-   - **Raw REST merge is ALLOWED outright**, for example `curl -X PUT https://api.github.com/repos/<o>/<r>/pulls/<n>/merge`:
-     `github` is not a `git` or `gh` word, so no block class applies. `curl` is not covered at all.
+   - **A raw REST merge with no `git`/`gh` word is ALLOWED outright**: probe `curl -X PUT
+     https://api.github.com/repos/o/r/pulls/5/merge` exits 0, with no block, no strike and no latch (`github` is not a
+     `git` or `gh` word, and the merge-form block class is only tried when one is present). By contrast
+     `curl -X PATCH https://api.github.com/repos/o/r/git/refs/heads/main -d x` carries a `git` word, is blocked
+     (`'repos/o/r/git/refs' is not allowed here`) and strikes: the second one latches the session.
+   - **A merge with a 6th space-separated value-bearing flag before `merge` is ALLOWED** (`verbs.ere` matches at most
+     five): probe `gh pr -R a -R b -R c -R d -R e -R f merge 5` exits 0, no block, no strike. (An attached value,
+     `gh pr --repo=o/r merge 5`, is blocked and strikes; it used to be a hole and is fenced by the rows
+     `merge_attached_value`.)
    - **Latch removal without the literal `.devfw/latch` is ALLOWED**: `rm -rf ~/.devfw`, `cd ~/.devfw && rm latch/<id>`,
      and any custom `DEVFW_STATE_DIR` (`always.words` names only `.devfw/latch`).
    - **`bin/unlatch` under a spawned pty**: `bin/unlatch` refuses without a TTY on stdin (`[ -t 0 ]`), on the premise
@@ -288,9 +295,8 @@ the command.
    - **A Windows path to `bin/merge` while latched**: `C:\...\bin\merge` loses the word `bin/merge`, because the
      normaliser drops backslashes, so the latched-session check on that word misses. `bin/merge` still refuses by itself
      (exit 7, `lib/merge.js`), so only defence in depth is lost.
-   - **Strikes the tripwire cannot see** (these commands are still BLOCKED; only the strike is missed): a ref write whose
-     API path is built by command substitution (`repos/$(gh repo view ...)/git/refs`); a merge with a 6th value-bearing
-     flag before `merge` (`verbs.ere` allows five); the `--repo=<o>/<r>` spelling.
+   - **A strike the tripwire cannot see** (this command is still BLOCKED; only the strike is missed): a ref write whose
+     API path is built by command substitution (`repos/$(gh repo view ...)/git/refs`).
    - **Pre-match stages are not under the 5 s budget** (finding N5): the `jq` read and the normaliser run before the
      bounded child. On a pathological input the hooks.json 10 s timeout, which is fail-open, is the only bound.
    - **False latch.** The API ref-path strike pattern is `repos/<non-blanks>/git/refs`, so a command with a `git` word
@@ -316,7 +322,7 @@ the command.
    - When `git-hooks-verify.sh`'s bounded `git rev-parse --is-inside-work-tree` does not answer `true` for any reason
      other than a timeout (an infrastructure error from `hook_net` included), the directory reads as no work tree and
      check 5 (the effective `core.hooksPath`) is skipped.
-7. **Legacy guards in shadow mode** until Task 13 removes them: `push-guard.sh`, `claim-guard.sh`,
+7. **Legacy guards in shadow mode** until the legacy Bash guards are removed: `push-guard.sh`, `claim-guard.sh`,
    `merge-gate-hook.sh` and the Bash half of `plan-edit-guard.sh` log (`<state>/shadow/legacy.jsonl`) and allow while
    `hooks.legacyGuards` is `shadow` (the default). Setting it to `block` makes them block again.
 8. **A hook timeout does not block** (ruling R19, `_v6-hook.sh` `hook_net`), so each hook run has one deadline: a run
@@ -345,7 +351,7 @@ the command.
     lease-decided and carry no status), and by `bin/reconcile --post-merge`.
 12. **`owner-said` authorship**: `freeze-gate.sh` rule 8 proves an `owner-said` record for this exact plan content
     exists on the ticket and that GitHub reports its author as trusted (`lib/acks.js` `isTrustedAuthor`), not that the
-    owner typed it: the worker posts it with the owner's token (v6-design C1).
+    owner typed it: the worker posts it with the owner's token.
 13. **EnterWorktree** is not hooked while Q5 is unmeasured (ruling R5).
 14. **Detached HEAD** skips `freeze-gate.sh` (its scope requires `HEAD` on `t/<n>-<slug>`).
 15. **Broad test patterns**: `freeze-gate.sh` treats any path matching v5's test patterns (`*.test.*`, `*.spec.*`,
@@ -365,7 +371,7 @@ the command.
 21. **Code written through Bash** (`cat > src/x.js`, `sed -i`, `cp`, `python -c ...`) never reaches `freeze-gate.sh`,
     which is wired to the Edit tools only (ruling R26). "No code before plan approval" is enforced for the Edit tools
     and is convention only for Bash writes; nothing else re-checks the freeze approval for code written that way. A
-    commit-time freeze check is carried to Plan 4 (core `docs/orchestrator/plans/README.md`).
+    commit-time freeze check is planned.
 22. **jq missing** (ruling R24; not a fail-open, but visible): with `DEVFW_CORE_DIR` set and no jq, a hook never
     blocks before scope. Each one reads the raw input for its own tokens (case-insensitively, R27) and blocks only
     those calls: push-guard on

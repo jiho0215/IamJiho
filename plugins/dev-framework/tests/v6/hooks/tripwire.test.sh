@@ -677,8 +677,8 @@ devfw_(session_id|state_dir)=@@export DEVFW_SESSION_ID=x
 devfw_(session_id|state_dir)=@@FOO=1 DEVFW_STATE_DIR=x
 (unset|-u) [^;&|]*devfw_(session_id|state_dir)@@unset DEVFW_SESSION_ID
 (unset|-u) [^;&|]*devfw_(session_id|state_dir)@@env -u DEVFW_STATE_DIR bash
-(^|[^a-z0-9_-])pr( +-[a-z-]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[a-z-]+)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr merge 5 --repo acme/api --squash
-(^|[^a-z0-9_-])pr( +-[a-z-]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[a-z-]+)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr -R acme/api merge 5
+(^|[^a-z0-9_-])pr( +-[a-z-]+(=[^ ]*)?)*( +-[a-z-]+ +[^ -][^ ]*( +-[a-z-]+(=[^ ]*)?)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr merge 5 --repo acme/api --squash
+(^|[^a-z0-9_-])pr( +-[a-z-]+(=[^ ]*)?)*( +-[a-z-]+ +[^ -][^ ]*( +-[a-z-]+(=[^ ]*)?)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr -R acme/api merge 5
 pulls/[0-9]+/merge([^a-z0-9_-]|$)@@gh api repos/acme/api/pulls/5/merge
 repos/[a-z0-9_.-]+/[a-z0-9_.-]+/merges([^a-z0-9_-]|$)@@gh api repos/acme/api/merges
 /contents/@@gh api repos/acme/api/contents/a --input x --method get@@--input+--method
