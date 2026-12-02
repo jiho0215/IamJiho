@@ -63,9 +63,16 @@ ss() {  # ss <sid> [VAR=value...]
 vf() {  # vf <sid> <cwd> <cmd> [VAR=value...]
   local sid="$1" cwd="$2" cmd="$3"; shift 3
   VRC=0
-  jq -cn --arg s "$sid" --arg c "$cmd" --arg d "$(mp "$cwd")" \
-      '{hook_event_name:"PreToolUse",session_id:$s,cwd:$d,tool_name:"Bash",tool_input:{command:$c}}' \
-    | env DEVFW_CORE_DIR="$CORE" "$@" bash "$VF" >"$TMP/.vout" 2>"$TMP/.verr" || VRC=$?
+  # the hook process runs in ${VF_PWD:-$NR} (outside any repo), so a row's `cwd` field, not the runner's own pwd,
+  # decides check 5; VF_NOCWD=1 leaves `cwd` out of the input
+  ( cd "${VF_PWD:-$NR}" && jq -cn --arg s "$sid" --arg c "$cmd" --arg d "$(mp "$cwd")" --arg nc "${VF_NOCWD:-}" \
+      '{hook_event_name:"PreToolUse",session_id:$s,cwd:$d,tool_name:"Bash",tool_input:{command:$c}}
+       | if $nc == "1" then del(.cwd) else . end' \
+    | env DEVFW_CORE_DIR="$CORE" "$@" bash -c 't0=$EPOCHREALTIME; bash "$0"; rc=$?; echo "$t0 $EPOCHREALTIME" > "$1"; exit $rc' \
+        "$VF" "$TMP/.vtime" ) >"$TMP/.vout" 2>"$TMP/.verr" || VRC=$?
+  # VMS: the hook process's own wall time in ms (from its exec to its exit; excludes this harness)
+  local a b; read -r a b < "$TMP/.vtime" 2>/dev/null || { a=0; b=0; }
+  VMS=$(( (${b/[.,]/} - ${a/[.,]/}) / 1000 ))
   VERR=$(tr -d '\r' < "$TMP/.verr")
 }
 rec() { jq -r "$2" "${REC_STATE:-$DEVFW_STATE_DIR}/sessions/$1.json" 2>/dev/null | tr -d '\r'; }

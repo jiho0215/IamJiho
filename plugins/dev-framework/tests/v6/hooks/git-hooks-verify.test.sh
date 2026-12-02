@@ -15,17 +15,21 @@ fresh() {
 }
 vfs() { local sid="$1" cwd="$2" cmd="$3"; shift 3; vf "$sid" "$cwd" "$cmd" "DEVFW_STATE_DIR=$ST" "$@"; }
 
+# VF_ONLY=fr1 (mutation runs only): skip to the fix-round-1 rows; such a run ends PARTIAL (exit 3), never green.
+if [ -z "${VF_ONLY:-}" ]; then
+
 # vf_ok_allows: the intact session -> 0 (hook env carries no GIT_CONFIG_*: the env file alone delivers the dir)
 fresh ok1
 vfs ok1 "$W" "git status"; want_allow vf_ok_allows
-# vf_ok_within_budget: the full happy path (checks 1-5) ends inside the 5 s run budget. A hooks.json timeout
+# vf_ok_within_budget: the full happy path (checks 1-5) takes under 5 s of hook-process time (the hook blocks past its 7 s
+# budget, fix round 1, so a slow happy path means every git call blocked). A hooks.json timeout
 # (10 s) ALLOWS the call, so a slow verify is a silent pass; measured 2026-12-01: ~1.6 s (was ~9 s before
 # bin/git-hooks verify hashed every file in one git call). Best of three, to ride out a load spike.
 best=999999
 for _ in 1 2 3; do
-  t0=${EPOCHREALTIME/[.,]/}; vfs ok1 "$W" "git status"; t1=${EPOCHREALTIME/[.,]/}
+  vfs ok1 "$W" "git status"
   [ "$VRC" -eq 0 ] || break
-  ms=$(( (t1 - t0) / 1000 )); [ "$ms" -lt "$best" ] && best=$ms
+  ms=$VMS; [ "$ms" -lt "$best" ] && best=$ms
 done
 echo "  vf_ok_within_budget: best ${best} ms"
 if [ "$VRC" -eq 0 ] && [ "$best" -lt 5000 ]; then ok vf_ok_within_budget
@@ -140,4 +144,54 @@ vfs em4 "$W2" "git status"; want_allow vf_local_hookspath_overridden_allows
 # outside a work tree, check 5 does not run (even with an overriding GIT_CONFIG_PARAMETERS)
 vfs em4 "$NR" "git status" "GIT_CONFIG_PARAMETERS='core.hookspath'='/x'"; want_allow vf_outside_worktree_skips_effective
 
+fi  # VF_ONLY
+
+# --- fix round 1, I-2: an input with no `cwd` runs check 5 in the hook's own working directory
+fresh nc1
+VF_NOCWD=1 VF_PWD="$W" vfs nc1 "$W" "git status" "GIT_CONFIG_PARAMETERS='core.hookspath'='/x'"
+want_block vf_no_cwd_checks_hook_pwd_blocks "effective core.hooksPath is /x, expected $HD"
+VF_NOCWD=1 VF_PWD="$W" vfs nc1 "$W" "git status"; want_allow vf_no_cwd_intact_allows
+VF_NOCWD=1 VF_PWD="$NR" vfs nc1 "$W" "git status" "GIT_CONFIG_PARAMETERS='core.hookspath'='/x'"
+want_allow vf_no_cwd_hook_pwd_outside_worktree_allows
+
+# --- fix round 1, I-1: the hook enforces its own run budget (7 s) and fails CLOSED (a hooks.json timeout ALLOWS).
+# These rows use the PRODUCTION budget wherever they can, so a busy machine does not change which check trips.
+# A slow `bin/git-hooks verify`: the scratch plugin copy's bin/git-hooks sleeps $SLOW_VERIFY_S on `verify`.
+fresh sv1
+mv "$PLUGIN/bin/git-hooks" "$PLUGIN/bin/git-hooks.real"
+printf '%s\n' '#!/bin/bash' '[ "${1:-}" != verify ] || sleep "${SLOW_VERIFY_S:-0}"' \
+  'exec "$(dirname "$0")/git-hooks.real" "$@"' > "$PLUGIN/bin/git-hooks"; chmod +x "$PLUGIN/bin/git-hooks"
+vfs sv1 "$W" "git status" SLOW_VERIFY_S=30
+ms=$VMS
+echo "  vf_verify_timeout_blocks: hook process took ${ms} ms"
+if want_block vf_verify_timeout_blocks "checking the git hook install took too long (bin/git-hooks verify was stopped at the time limit)"; then
+  # the hook PROCESS (startup included) ends inside its own 7 s budget, so the 10 s hooks.json timeout (which would
+  # ALLOW the call) never fires; this is what the 1.5 s early deadline on the verify call buys (measured ~5.7 s)
+  [[ "$VERR" == *"retrying is safe"* ]] && [ "$ms" -lt 7000 ] \
+    || fail "vf_verify_timeout_blocks: no 'retrying is safe', or the hook process did not end inside its own 7 s budget (${ms} ms): $VERR"
+fi
+# the test knob only LOWERS the budget, and the library's DEVFW_HOOK_BUDGET cannot raise it: still stopped inside the 7 s production budget
+vfs sv1 "$W" "git status" SLOW_VERIFY_S=30 DEVFW_TEST_VERIFY_BUDGET_MS=999999 DEVFW_HOOK_BUDGET=99
+want_block vf_budget_cannot_be_raised "checking the git hook install took too long"
+# no time left before the install check: its own reason (not the library's network wording)
+vfs sv1 "$W" "git status" DEVFW_TEST_VERIFY_BUDGET_MS=1
+want_block vf_no_time_left_blocks "ran out of time before checking the git hook install (the machine may be busy; nothing was changed, retrying is safe)"
+mv -f "$PLUGIN/bin/git-hooks.real" "$PLUGIN/bin/git-hooks"
+# every check finishes, but late (a slow `git config` in check 5, which runs unbounded): blocked at the final allow
+mkdir -p "$TMP/slowgit"
+printf '%s\n' '#!/bin/bash' 'case "$*" in *"config --get core.hooksPath"*) sleep "${SLOW_GIT_S:-0}" ;; esac' \
+  "exec '$(command -v git)' \"\$@\"" > "$TMP/slowgit/git"; chmod +x "$TMP/slowgit/git"
+vfs sv1 "$W" "git status" "PATH=$TMP/slowgit:$PATH" SLOW_GIT_S=9
+want_block vf_late_finish_blocks "checking the git hooks took longer than 7.0 s, so it is not allowed unchecked"
+# the same fake git, not slow: allowed (the wrapper is not what blocks)
+vfs sv1 "$W" "git status" "PATH=$TMP/slowgit:$PATH" SLOW_GIT_S=0
+want_allow vf_fast_finish_allows
+# the not-a-work-tree allow exit is budgeted too: a slow `rev-parse` there (cwd outside any repo) blocks at that
+# exit's own elapsed check
+printf '%s\n' '#!/bin/bash' 'case "$*" in *"rev-parse --is-inside-work-tree"*) sleep "${SLOW_GIT_S:-0}" ;; esac' \
+  "exec '$(command -v git)' \"\$@\"" > "$TMP/slowgit/git"
+vfs sv1 "$NR" "git status" "PATH=$TMP/slowgit:$PATH" SLOW_GIT_S=9
+want_block vf_late_outside_worktree_blocks "checking the git hooks took longer than 7.0 s"
+
+[ -z "${VF_ONLY:-}" ] || { echo "PARTIAL: VF_ONLY=$VF_ONLY skipped the earlier rows ($fails failure(s)); not a full run"; exit 3; }
 fx_done
