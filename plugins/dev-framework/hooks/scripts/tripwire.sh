@@ -106,6 +106,8 @@ _tw_e() { WORD=""; _tw_g -E -o -f "$1" "$TW/norm" > "$TW/hit" || true; read -r W
 _tw_has() { _tw_g -E -q -f "$1" "$TW/norm"; }
 _tw_match() {
   local KIND=none WORD="" STRIKE=0 BINM=0
+  # (tests) DEVFW_TEST_TRIPWIRE_CHILD_SLEEP=<s>: this child sleeps first, so the child's own bound is testable; it only ever delays
+  [[ "${DEVFW_TEST_TRIPWIRE_CHILD_SLEEP:-}" =~ ^[0-9]+$ ]] && sleep "$DEVFW_TEST_TRIPWIRE_CHILD_SLEEP"
   local GITWORD='(^|[^a-z0-9_-])(git|gh)([^a-z0-9_-]|$)'
   # (the clean-path gate already ran in the parent: something in the text hit a word or a pattern)
   if false; then

@@ -365,12 +365,12 @@ ms_run() {  # ms_run <json file>: RC, MS
   timeout 60 env DEVFW_CORE_DIR="$CORE" bash "$HOOK" < "$1" >/dev/null 2>"$TMP/.err" || RC=$?   # a quadratic stage ends as rc 124
   b=$(date +%s%N); MS=$(( (b - a) / 1000000 ))
 }
-# ms_best <json file> <want rc> <limit ms>: up to three runs, stopping at the first that is right AND under the limit
+# ms_best <json file> <want rc> <limit ms>: up to five runs, stopping at the first that is right AND under the limit
 # (as git-hooks-verify.test.sh does: a spike from another process on this machine must not fail a linear-time claim,
 # while a quadratic stage fails all three). Sets RC and MS of the best run; the limit itself is not loosened.
 ms_best() {
   local k bestms=999999999 bestrc=0
-  for k in 1 2 3; do
+  for k in 1 2 3 4 5; do
     ms_run "$1"
     if [ "$RC" -ne "$2" ]; then bestrc=$RC; bestms=$MS; break; fi    # a wrong exit code is not noise
     bestrc=$RC; if [ "$MS" -lt "$bestms" ]; then bestms=$MS; cp "$TMP/.err" "$TMP/.err.best"; fi
@@ -379,18 +379,39 @@ ms_best() {
   done
   RC=$bestrc; MS=$bestms; [ ! -f "$TMP/.err.best" ] || cp "$TMP/.err.best" "$TMP/.err"; rm -f "$TMP/.err.best"
 }
+# ms_min <json file> <want rc>: exactly three runs (a fresh state each), the minimum time; a wrong exit code stops it
+# and is returned as it is. Sets RC, MS.
+ms_min() {
+  local k best=999999999 rc=0
+  for k in 1 2 3; do
+    reset; ms_run "$1"
+    if [ "$RC" -ne "$2" ]; then return 0; fi
+    rc=$RC; [ "$MS" -ge "$best" ] || best=$MS
+  done
+  RC=$rc; MS=$best
+}
 mkbig() {  # mkbig <bytes> <tail> <json out> [<unit, default 'a '>]
   yes "${4:-a }" | head -c "$1" | tr -d '\n' > "$TMP/big.txt"; printf '%s' "$2" >> "$TMP/big.txt"
   jq -cn --rawfile c "$TMP/big.txt" '{session_id:"s1",tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:$c}}' > "$3"
 }
 if sel linear_time; then
-  mkbig 1000000 ' && git push origin x' "$TMP/b1.json"; reset; ms_best "$TMP/b1.json" 0 1000; r1=$RC; m1=$MS
+  # The claim is LINEAR time, not "fast": on Windows a hook run costs ~0.7-1.2 s of process starts whatever the input,
+  # so each 1 MB row is compared with a tiny payload of the SAME shape, measured in the same run (min of 3 each):
+  # what the extra megabyte costs must stay under 500 ms. 8 MB keeps an absolute limit; a tiny allow < 1000 ms
+  # catches a startup-cost regression the delta cannot see.
+  mkbig 0 ' && git push origin x' "$TMP/t0.json"; reset; ms_best "$TMP/t0.json" 0 1000; rta=$RC; mta=$MS   # the absolute floor
+  reset; ms_min "$TMP/t0.json" 0; rt0=$RC; mt0=$MS
+  mkbig 0 ' && git push --no-verify' "$TMP/tv.json"; reset; ms_min "$TMP/tv.json" 2; rtv=$RC; mtv=$MS
+  mkbig 1000000 ' && git push origin x' "$TMP/b1.json"; reset; ms_min "$TMP/b1.json" 0; r1=$RC; m1=$MS
   mkbig 8000000 ' && git push origin x' "$TMP/b8.json"; reset; ms_best "$TMP/b8.json" 0 5000; r8=$RC; m8=$MS
-  mkbig 1000000 ' && git push --no-verify' "$TMP/bv.json"; reset; ms_best "$TMP/bv.json" 2 1000; rv=$RC; mv=$MS
-  echo "  linear_time: 1MB allow ${m1} ms (rc $r1), 8MB allow ${m8} ms (rc $r8), 1MB + --no-verify ${mv} ms (rc $rv)"
-  if [ "$r1" -eq 0 ] && [ "$m1" -lt 1000 ]; then ok linear_time_1mb; else fail "linear_time_1mb: rc=$r1 ${m1} ms, want 0 in < 1000 ms"; fi
+  mkbig 1000000 ' && git push --no-verify' "$TMP/bv.json"; reset; ms_min "$TMP/bv.json" 2; rv=$RC; mv=$MS
+  echo "  linear_time: tiny allow ${mt0} ms, tiny --no-verify ${mtv} ms; 1MB allow ${m1} ms (+$((m1 - mt0))), 1MB --no-verify ${mv} ms (+$((mv - mtv))); 8MB allow ${m8} ms"
+  if [ "$rta" -eq 0 ] && [ "$mta" -lt 1000 ]; then ok linear_time_tiny_allow; else fail "linear_time_tiny_allow: rc=$rta ${mta} ms (best of up to 5), want 0 in < 1000 ms"; fi
+  if [ "$rtv" -eq 2 ] && [ "$rv" -eq 2 ] && [ "$r1" -eq 0 ] && [ $((m1 - mt0)) -lt 500 ]; then ok linear_time_1mb_delta
+  else fail "linear_time_1mb_delta: rc $rt0/$r1, 1 MB ${m1} ms - tiny ${mt0} ms = $((m1 - mt0)) ms, want < 500"; fi
   if [ "$r8" -eq 0 ] && [ "$m8" -lt 5000 ]; then ok linear_time_8mb; else fail "linear_time_8mb: rc=$r8 ${m8} ms, want 0 in < 5000 ms"; fi
-  if [ "$rv" -eq 2 ] && [ "$mv" -lt 1000 ]; then ok linear_time_1mb_block; else fail "linear_time_1mb_block: rc=$rv ${mv} ms, want 2 in < 1000 ms"; fi
+  if [ "$rtv" -eq 2 ] && [ "$rv" -eq 2 ] && [ $((mv - mtv)) -lt 500 ]; then ok linear_time_1mb_block_delta
+  else fail "linear_time_1mb_block_delta: rc $rtv/$rv, 1 MB ${mv} ms - tiny ${mtv} ms = $((mv - mtv)) ms, want < 500"; fi
 fi
 # the same bound over the inputs that make a naive normaliser quadratic (every character is a deletion or a squeeze;
 # `sed s///g` over one record took 15 s per 100 KB of quotes): 1 MB each must still end in a few seconds
@@ -440,6 +461,20 @@ if sel tw_overrun_fails_closed; then   # the OLD pattern in a plugin copy really
     if [ "$RC" -eq 2 ] && [ "$MS" -lt 7000 ] && [[ "$ERR" == *"did not finish"* ]]; then ok tw_overrun_fails_closed
     else fail "tw_overrun_fails_closed: rc=$RC ${MS} ms ($ERR), want rc 2 'did not finish' under 7 s"; fi
   else fail "tw_overrun_fails_closed: cannot copy the plugin"; fi
+fi
+# The classification child has its own bound. Input: ~1 MB whose ONLY vocabulary hit is a latch-only word and which has
+# no git word, so the gate passes and classification ends in "allow". A child that overruns must end as a block. No
+# budget value separates "gate done, child too slow" reliably (the gate's cost varies by a few hundred ms), so the
+# child is slowed by DEVFW_TEST_TRIPWIRE_CHILD_SLEEP (a test seam that can only delay it).
+if sel tw_child_bound; then
+  mkbig 1000000 ' --no-verify' "$TMP/cb.json"
+  reset; ms_run "$TMP/cb.json"; r0=$RC
+  a=$(date +%s%N); RC=0
+  timeout 60 env DEVFW_CORE_DIR="$CORE" DEVFW_TEST_TRIPWIRE_CHILD_SLEEP=20 bash "$HOOK" < "$TMP/cb.json" >/dev/null 2>"$TMP/.err" || RC=$?
+  b=$(date +%s%N); MS=$(( (b - a) / 1000000 )); ERR=$(tr -d '\r' < "$TMP/.err")
+  echo "  tw_child_bound: without the seam rc $r0 (allow); child sleeping 20 s: rc $RC in ${MS} ms"
+  if [ "$r0" -eq 0 ] && [ "$RC" -eq 2 ] && [ "$MS" -lt 8000 ] && [[ "$ERR" == *"did not finish (grep exit 124"* ]]; then ok tw_child_bound
+  else fail "tw_child_bound: no-seam rc=$r0 (want 0); seam rc=$RC ${MS} ms ($ERR), want rc 2 'did not finish (grep exit 124' under 8 s"; fi
 fi
 if sel tw_grep_error_blocks; then   # an invalid pattern line makes grep exit 2: that is not "no match", it blocks
   C="$TMP/badere"; reset
