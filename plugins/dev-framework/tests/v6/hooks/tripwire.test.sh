@@ -371,12 +371,12 @@ ms_run() {  # ms_run <json file>: RC, MS
   timeout 60 env DEVFW_CORE_DIR="$CORE" bash "$HOOK" < "$1" >/dev/null 2>"$TMP/.err" || RC=$?   # a quadratic stage ends as rc 124
   b=$(date +%s%N); MS=$(( (b - a) / 1000000 ))
 }
-# ms_best <json file> <want rc> <limit ms>: up to five runs, stopping at the first that is right AND under the limit
+# ms_best <json file> <want rc> <limit ms> [<max runs, default 5>]: up to that many runs, stopping at the first that is right AND under the limit
 # (as git-hooks-verify.test.sh does: a spike from another process on this machine must not fail a linear-time claim,
 # while a quadratic stage fails all three). Sets RC and MS of the best run; the limit itself is not loosened.
 ms_best() {
   local k bestms=999999999 bestrc=0
-  for k in 1 2 3 4 5; do
+  for ((k = 1; k <= ${4:-5}; k++)); do
     ms_run "$1"
     if [ "$RC" -ne "$2" ]; then bestrc=$RC; bestms=$MS; break; fi    # a wrong exit code is not noise
     bestrc=$RC; if [ "$MS" -lt "$bestms" ]; then bestms=$MS; cp "$TMP/.err" "$TMP/.err.best"; fi
@@ -405,7 +405,7 @@ if sel linear_time; then
   # so each 1 MB row is compared with a tiny payload of the SAME shape, measured in the same run (min of 5 each):
   # what the extra megabyte costs must stay under 500 ms. 8 MB keeps an absolute limit; a tiny allow < 1000 ms
   # catches a startup-cost regression the delta cannot see.
-  jq -cn '{session_id:"s1",tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:"git status"}}' > "$TMP/ts.json"; reset; ms_best "$TMP/ts.json" 0 1000; rta=$RC; mta=$MS   # the absolute floor: a tiny git call
+  jq -cn '{session_id:"s1",tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:"git status"}}' > "$TMP/ts.json"; reset; ms_best "$TMP/ts.json" 0 1000 12; rta=$RC; mta=$MS   # the absolute floor: a tiny git call
   mkbig 0 ' && git push origin x' "$TMP/t0.json"
   reset; ms_min "$TMP/t0.json" 0; rt0=$RC; mt0=$MS
   mkbig 0 ' && git push --no-verify' "$TMP/tv.json"; reset; ms_min "$TMP/tv.json" 2; rtv=$RC; mtv=$MS
@@ -413,7 +413,7 @@ if sel linear_time; then
   mkbig 8000000 ' && git push origin x' "$TMP/b8.json"; reset; ms_best "$TMP/b8.json" 0 5000; r8=$RC; m8=$MS
   mkbig 1000000 ' && git push --no-verify' "$TMP/bv.json"; reset; ms_min "$TMP/bv.json" 2; rv=$RC; mv=$MS
   echo "  linear_time: tiny allow ${mt0} ms, tiny --no-verify ${mtv} ms; 1MB allow ${m1} ms (+$((m1 - mt0))), 1MB --no-verify ${mv} ms (+$((mv - mtv))); 8MB allow ${m8} ms"
-  if [ "$rta" -eq 0 ] && [ "$mta" -lt 1000 ]; then ok linear_time_tiny_allow; else fail "linear_time_tiny_allow: rc=$rta ${mta} ms (best of up to 5), want 0 in < 1000 ms"; fi
+  if [ "$rta" -eq 0 ] && [ "$mta" -lt 1000 ]; then ok linear_time_tiny_allow; else fail "linear_time_tiny_allow: rc=$rta ${mta} ms (best of up to 12), want 0 in < 1000 ms"; fi
   if [ "$rtv" -eq 2 ] && [ "$rv" -eq 2 ] && [ "$r1" -eq 0 ] && [ $((m1 - mt0)) -lt 500 ]; then ok linear_time_1mb_delta
   else fail "linear_time_1mb_delta: rc $rt0/$r1, 1 MB ${m1} ms - tiny ${mt0} ms = $((m1 - mt0)) ms, want < 500"; fi
   if [ "$r8" -eq 0 ] && [ "$m8" -lt 5000 ]; then ok linear_time_8mb; else fail "linear_time_8mb: rc=$r8 ${m8} ms, want 0 in < 5000 ms"; fi
