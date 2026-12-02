@@ -323,3 +323,16 @@ for (const [mode, re] of [['throw', /^devfw merge: cannot read PR acme\/api#5/],
     assert.ok(lines.every((l) => /\bpr view\b/.test(l)), 'only pr view may run: ' + lines.join(' | '));
   });
 }
+
+// --- C-1 (round 2): spellings gh may resolve to a managed repo but the config lookup would not are refused up front ---
+test('mg_repo_suffix_spellings_rejected', () => {
+  for (const repo of ['acme/api.git', 'acme/api.', 'ACME/API.GIT', 'Acme/Core.git']) {
+    const { out, calls, gateLog } = go(['5', '--repo', repo]);
+    assert.equal(out.exitCode, 2, repo);
+    assert.equal(out.reason, 'usage: merge <pr> --repo <owner/name>', repo);
+    assert.deepEqual(calls, [], repo);
+    assert.deepEqual(gateLog, [], repo);
+  }
+  // A name that merely contains the suffix elsewhere stays valid.
+  assert.equal(go(['5', '--repo', 'acme/my.github.io']).out.exitCode, 0);
+});

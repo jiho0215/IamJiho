@@ -27,6 +27,8 @@ function parseArgs(argv) {
     else return null;
   }
   if (pr === null || repo === null || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return null;
+  // gh may resolve acme/api.git or acme/api. to the managed repo while the config lookup would not: refuse those spellings.
+  if (/(\.git|\.)$/i.test(repo)) return null;
   return { pr, repo };
 }
 
