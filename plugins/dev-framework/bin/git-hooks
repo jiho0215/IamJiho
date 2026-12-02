@@ -51,35 +51,65 @@ _dir_hash() {
 }
 
 # _verify <dir>: sets REASON; returns 0 ok, 5 not.
+# git-hooks-verify.sh runs this on EVERY agent Bash call that mentions git, under a 5 s budget, so it forks a
+# fixed handful of processes (one cygpath, one `git hash-object` over every file, one cat + one hash-object for the
+# dir hash) instead of a few per file; the checks and their order are unchanged.
 _verify() {
-  local d="$1" r sha path f want got cfg chash
+  local d="$1" r="" sha path f line cfg="" chash="" k v i
+  local -A want=() got=() listed=()
+  local -a plsha=() plpath=() pllines=() files=() native=() shas=()
   REASON=""
   if [ ! -d "$d" ]; then REASON="missing dir"; return 5; fi
   if [ ! -f "$d/manifest" ]; then REASON="manifest mismatch: manifest"; return 5; fi
-  r=$(tr -d '\r\n' < "$d/plugin-root" 2>/dev/null) || r=""
+  { IFS= read -r -d '' r < "$d/plugin-root"; } 2>/dev/null || true; r="${r//$'\r'/}"; r="${r//$'\n'/}"
   if [ -z "$r" ] || [ ! -f "$r/hooks/git/dispatch.sh" ]; then REASON="plugin not found"; return 5; fi
+  # manifest: hook-dir names (first line per name wins) and the plugin-side lines (their raw text feeds the dir hash)
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    sha="${line%% *}"; path="${line#* }"
+    [ "$path" != "$line" ] || path=""
+    case "$path" in
+      */*) plsha+=("$sha"); plpath+=("$path"); listed["$path"]=1
+           [[ "$line" =~ ^[0-9a-f]*\ .*/ ]] && pllines+=("$line") ;;
+      ?*) [ -n "${want[$path]+x}" ] || want["$path"]="$sha" ;;
+    esac
+  done < "$d/manifest"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"; k="${line%%=*}"; v="${line#*=}"
+    if [ "$k" = DEVFW_HK_CONFIG ] && [ -z "$cfg" ]; then cfg="$v"; fi
+    if [ "$k" = DEVFW_HK_CONFIG_HASH ] && [ -z "$chash" ]; then chash="$v"; fi
+  done < <(cat -- "$d/scope.env" 2>/dev/null || true)
+  # every file to hash, in one git hash-object call (missing files are simply absent from `got`)
+  for f in "${HDFILES[@]}"; do [ -f "$d/$f" ] && files+=("$d/$f"); done
+  for path in "${plpath[@]}"; do [ -f "$r/$path" ] && files+=("$r/$path"); done
+  [ -n "$cfg" ] && [ -f "$cfg" ] && files+=("$cfg")
+  if [ "${#files[@]}" -gt 0 ]; then
+    if command -v cygpath >/dev/null 2>&1; then mapfile -t native < <(cygpath -m -- "${files[@]}" | tr -d '\r')
+    else native=("${files[@]}"); fi
+    mapfile -t shas < <(git hash-object --no-filters -- "${native[@]}" | tr -d '\r')
+    if [ "${#shas[@]}" -ne "${#files[@]}" ]; then REASON="manifest mismatch: manifest"; return 5; fi
+    for i in "${!files[@]}"; do got["${files[$i]}"]="${shas[$i]}"; done
+  fi
   # the hook-dir files: each listed, each matching
   for f in "${HDFILES[@]}"; do
-    want=$(awk -v p="$f" '$2 == p { print $1; exit }' "$d/manifest" | tr -d '\r')
-    got=""; [ -f "$d/$f" ] && got=$(_blob "$d/$f")
-    if [ -z "$want" ] || [ "$want" != "$got" ]; then REASON="manifest mismatch: $f"; return 5; fi
+    if [ -z "${want[$f]:-}" ] || [ "${want[$f]}" != "${got["$d/$f"]:-}" ]; then REASON="manifest mismatch: $f"; return 5; fi
   done
   # the dir name is the content hash (a manifest rewritten to match an edited file is caught here)
-  if [ "$(_dir_hash "$d")" != "$(basename "$d")" ]; then REASON="manifest mismatch: manifest"; return 5; fi
+  native=()
+  for f in "${HDFILES[@]}"; do native+=("$d/$f"); done
+  if command -v cygpath >/dev/null 2>&1; then mapfile -t native < <(cygpath -m -- "${native[@]}" | tr -d '\r'); fi
+  v=$({ cat -- "${native[@]}"; [ "${#pllines[@]}" -eq 0 ] || printf '%s\n' "${pllines[@]}"; } | git hash-object --stdin | tr -d '\r')
+  k="${d%/}"; k="${k##*/}"
+  if [ "${v:0:16}" != "$k" ]; then REASON="manifest mismatch: manifest"; return 5; fi
   # the plugin-side files: each listed one unchanged, and no rule file added since install
-  while read -r sha path; do
-    path="${path%$'\r'}"
-    case "$path" in */*) ;; *) continue ;; esac
-    got=""; [ -f "$r/$path" ] && got=$(_blob "$r/$path")
-    if [ "$sha" != "$got" ]; then REASON="plugin changed since session start: $path"; return 5; fi
-  done < "$d/manifest"
+  for i in "${!plpath[@]}"; do
+    if [ "${plsha[$i]}" != "${got["$r/${plpath[$i]}"]:-}" ]; then REASON="plugin changed since session start: ${plpath[$i]}"; return 5; fi
+  done
   while IFS= read -r path; do
-    awk -v p="$path" '$2 == p { f = 1 } END { exit !f }' "$d/manifest" \
-      || { REASON="plugin changed since session start: $path"; return 5; }
+    [ -n "${listed[$path]:-}" ] || { REASON="plugin changed since session start: $path"; return 5; }
   done < <(_plugin_files "$r")
-  cfg=$(_envval DEVFW_HK_CONFIG "$d/scope.env"); chash=$(_envval DEVFW_HK_CONFIG_HASH "$d/scope.env")
-  got=""; [ -n "$cfg" ] && [ -f "$cfg" ] && got=$(_blob "$cfg")
-  if [ -z "$chash" ] || [ "$got" != "$chash" ]; then REASON="config changed"; return 5; fi
+  v=""; [ -z "$cfg" ] || v="${got[$cfg]:-}"
+  if [ -z "$chash" ] || [ "$v" != "$chash" ]; then REASON="config changed"; return 5; fi
   return 0
 }
 

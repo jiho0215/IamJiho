@@ -49,3 +49,7 @@ started with `CLAUDECODE` unset), not interactively. Bash access was limited to 
 Because of P6, Task 7's per-call verify cannot read the effective value from the hook's own environment. It has to read
 the env-file lines (the file under `~/.claude/session-env/<session_id>/`) and layer them on top. Task 12 should record
 two residuals: P5 `/clear` is untested, and `--resume` appends a duplicate block.
+
+**Task 7 live check** (`git config --show-scope --get core.hooksPath` prints `command <dir>`; `git push origin HEAD:main`
+in a scratch managed-looking clone is refused by `devfw pre-push`): _pending — run by the controller after the Task 7
+commit._

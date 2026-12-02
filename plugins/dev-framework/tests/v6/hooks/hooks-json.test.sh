@@ -79,6 +79,30 @@ row PreToolUse Bash merge-gate-hook.sh 120
 row PreToolUse Bash push-guard.sh 30
 row PreToolUse Bash claim-guard.sh 30
 row Stop '*' stop-backstop.sh 30
+row SessionStart '*' git-hooks-session.sh 15
+row PreToolUse Bash git-hooks-verify.sh 10
+
+# 4b. exact_script_list (controller ruling 1): every event / matcher / script in hooks.json, sorted, equals this
+#     literal list. A hook added, removed or moved without updating this list fails here. (Tasks 9 and 13 update it.)
+#     The event is part of each line, so a script moved to another event fails too.
+EXACT='PostToolUse	Bash	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/phase-progress-validator.sh
+PostToolUse	Bash	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/test-failure-capture.sh
+PreCompact	*	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/precompact.sh
+PreToolUse	Bash	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/claim-guard.sh
+PreToolUse	Bash	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/git-hooks-verify.sh
+PreToolUse	Bash	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/merge-gate-hook.sh
+PreToolUse	Bash	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/plan-edit-guard.sh
+PreToolUse	Bash	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/push-guard.sh
+PreToolUse	Edit|Write|MultiEdit|NotebookEdit	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/freeze-gate.sh
+PreToolUse	Edit|Write|MultiEdit|NotebookEdit	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/plan-edit-guard.sh
+SessionEnd	*	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/sessionend.sh
+SessionStart	*	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/git-hooks-session.sh
+SessionStart	*	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/load-chronic-patterns.sh
+SessionStart	*	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-digest.sh
+Stop	*	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/stop-backstop.sh'
+GOT=$(J '[.hooks | to_entries[] | .key as $e | .value[] | .matcher as $m | .hooks[] | "\($e)\t\($m)\t\(.command)"] | sort[]')
+[ "$GOT" = "$EXACT" ] || fail "exact_script_list: hooks.json differs from the literal list:
+$(diff <(printf '%s\n' "$EXACT") <(printf '%s\n' "$GOT"))"
 n=$(J '[.hooks[][] | .matcher // "" | split("|")[] | select(. == "EnterWorktree")] | length')
 [ "$n" = 0 ] || fail "EnterWorktree is registered, but Q5 is unmeasured (ruling R5)"
 
@@ -102,6 +126,9 @@ while IFS=$'\t' read -r cmd to; do
   [ -n "$b" ] || continue
   [ $((b + MARGIN)) -le "$to" ] || fail "$name: run budget ${b}s + ${MARGIN}s margin exceeds its hook timeout ${to}s"
 done < <(J '.hooks[][].hooks[] | [.command, (.timeout|tostring)] | @tsv')
+# the Plan 3b budgets (controller ruling 8)
+[ "$(budget "$SCRIPTS/git-hooks-session.sh")" = 10 ] || fail "git-hooks-session.sh: run budget is not 10 (hook_init git-hooks-session 10)"
+[ "$(budget "$SCRIPTS/git-hooks-verify.sh")" = 5 ] || fail "git-hooks-verify.sh: run budget is not 5 (hook_init git-hooks-verify 5)"
 
 # 6. every network call goes through the deadline helper of its layer (controller ruling 7): hook_net in the
 #    PreToolUse code (each wired script and _v6-hook.sh), scope_net in bin/_scope.sh, gk_net in the git hooks
