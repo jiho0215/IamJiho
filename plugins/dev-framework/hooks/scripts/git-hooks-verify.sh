@@ -15,7 +15,7 @@
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN="$(cd "$DIR/../.." && pwd)"
 . "$DIR/_v6-hook.sh"
-hook_init git-hooks-verify 5
+hook_init git-hooks-verify 7
 [ -n "$HOOK_CORE" ] || exit 0
 GITWORD='(^|[^a-z0-9_-])git([^a-z0-9_-]|$)'
 hook_need_jq "$GITWORD"
@@ -24,13 +24,15 @@ CMD=$(hook_field .tool_input.command)
 [[ "${CMD,,}" =~ $GITWORD ]] || exit 0
 
 hook_fail_closed
-# Run budget (fix round 1, I-1). A hooks.json timeout (10 s) ALLOWS the call, so this hook enforces its own total of
+# Run budget (fix round 1, I-1). A hooks.json timeout (12 s) ALLOWS the call, so this hook enforces its own total of
 # VF_BUDGET_MS from the moment _v6-hook.sh was sourced, and fails CLOSED: `bin/git-hooks verify` runs through hook_net,
 # bounded by the time left (a timeout blocks), and every allow exit after it checks the elapsed time first.
 # DEVFW_TEST_VERIFY_BUDGET_MS (tests) can only LOWER the budget; nothing raises it (DEVFW_HOOK_BUDGET is ignored here).
-# 7 s, not hook_init's 5: on a busy machine (other test suites running) a healthy run took over 5 s, and 6 s still gave
-# spurious blocks. A run stopped at the limit measured ~5-6 s of hook-process time (startup, which nothing here can
-# bound, included), well inside the 10 s hooks.json timeout.
+# 7 s: on a busy machine (other test suites running) a healthy run took over 5 s, and 6 s still gave spurious blocks.
+# A run stopped at the limit measured 6-7 s of hook-process time (startup, which nothing here can bound, included).
+# Declared = enforced (fix round 2): `hook_init git-hooks-verify 7` above and this line are the same number, and the
+# hooks.json timeout is 12 (budget + the 5 s margin of ruling 8; controller ruling, Task 7 fix round 2).
+# tests/v6/hooks/hooks-json.test.sh `budget_declared_is_enforced` fences the two literals against each other.
 VF_BUDGET_MS=7000
 if [[ "${DEVFW_TEST_VERIFY_BUDGET_MS:-}" =~ ^[0-9]+$ ]] && [ "$DEVFW_TEST_VERIFY_BUDGET_MS" -lt "$VF_BUDGET_MS" ]; then
   VF_BUDGET_MS=$DEVFW_TEST_VERIFY_BUDGET_MS

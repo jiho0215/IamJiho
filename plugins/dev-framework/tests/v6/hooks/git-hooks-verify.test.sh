@@ -23,7 +23,7 @@ fresh ok1
 vfs ok1 "$W" "git status"; want_allow vf_ok_allows
 # vf_ok_within_budget: the full happy path (checks 1-5) takes under 5 s of hook-process time (the hook blocks past its 7 s
 # budget, fix round 1, so a slow happy path means every git call blocked). A hooks.json timeout
-# (10 s) ALLOWS the call, so a slow verify is a silent pass; measured 2026-12-01: ~1.6 s (was ~9 s before
+# (12 s) ALLOWS the call, so a slow verify is a silent pass; measured 2026-12-01: ~1.6 s (was ~9 s before
 # bin/git-hooks verify hashed every file in one git call). Best of three, to ride out a load spike.
 best=999999
 for _ in 1 2 3; do
@@ -164,14 +164,14 @@ printf '%s\n' '#!/bin/bash' '[ "${1:-}" != verify ] || sleep "${SLOW_VERIFY_S:-0
 vfs sv1 "$W" "git status" SLOW_VERIFY_S=30
 # in_time <row>: the block names how far into the budget the call was stopped; that must be inside the 7.0 s budget
 # (the 1 s early deadline absorbs Windows `timeout` stopping a child ~0.5-0.8 s late), and the hook PROCESS (startup
-# included) must end before the 10 s hooks.json timeout, which would ALLOW the call.
+# included) must end before the 12 s hooks.json timeout, which would ALLOW the call.
 in_time() {
   local at
   at=$(sed -n 's/.*stopped at the time limit, \([0-9]*\.[0-9]\) s into the 7\.0 s check budget.*/\1/p' <<<"$VERR" | head -1)
   echo "  $1: stopped ${at:-?} s into the budget; hook process ${VMS} ms"
   [[ "$VERR" == *"retrying is safe"* ]] || { fail "$1: no 'retrying is safe': $VERR"; return; }
   [ -n "$at" ] && [ "${at%.*}${at#*.}" -lt 70 ] || fail "$1: stopped at '${at:-?}' s, not inside the 7.0 s budget: $VERR"
-  [ "$VMS" -lt 10000 ] || fail "$1: hook process took ${VMS} ms, past the 10 s hooks.json timeout"
+  [ "$VMS" -lt 12000 ] || fail "$1: hook process took ${VMS} ms, past the 12 s hooks.json timeout"
 }
 if want_block vf_verify_timeout_blocks "checking the git hook install took too long (stopped at the time limit,"; then in_time vf_verify_timeout_blocks; fi
 # the test knob only LOWERS the budget, and the library's DEVFW_HOOK_BUDGET cannot raise it: still stopped inside the 7 s production budget

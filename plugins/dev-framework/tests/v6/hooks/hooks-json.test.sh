@@ -80,7 +80,7 @@ row PreToolUse Bash push-guard.sh 30
 row PreToolUse Bash claim-guard.sh 30
 row Stop '*' stop-backstop.sh 30
 row SessionStart '*' git-hooks-session.sh 15
-row PreToolUse Bash git-hooks-verify.sh 10
+row PreToolUse Bash git-hooks-verify.sh 12
 
 # 4b. exact_script_list (controller ruling 1): every event / matcher / script in hooks.json, sorted, equals this
 #     literal list. A hook added, removed or moved without updating this list fails here. (Tasks 9 and 13 update it.)
@@ -128,7 +128,13 @@ while IFS=$'\t' read -r cmd to; do
 done < <(J '.hooks[][].hooks[] | [.command, (.timeout|tostring)] | @tsv')
 # the Plan 3b budgets (controller ruling 8)
 [ "$(budget "$SCRIPTS/git-hooks-session.sh")" = 10 ] || fail "git-hooks-session.sh: run budget is not 10 (hook_init git-hooks-session 10)"
-[ "$(budget "$SCRIPTS/git-hooks-verify.sh")" = 5 ] || fail "git-hooks-verify.sh: run budget is not 5 (hook_init git-hooks-verify 5)"
+[ "$(budget "$SCRIPTS/git-hooks-verify.sh")" = 7 ] || fail "git-hooks-verify.sh: run budget is not 7 (hook_init git-hooks-verify 7)"
+# budget_declared_is_enforced (Task 7 fix round 2): git-hooks-verify.sh enforces its own VF_BUDGET_MS (hook_init's
+# budget only feeds hook_net's deadline, which the script resets), so §5 above means something only when the two are
+# the same number.
+vfb=$(sed -n 's/^VF_BUDGET_MS=\([0-9][0-9]*\)$/\1/p' "$SCRIPTS/git-hooks-verify.sh" | tr -d '\r' | head -1)
+[ -n "$vfb" ] && [ "$vfb" = "$(( $(budget "$SCRIPTS/git-hooks-verify.sh") * 1000 ))" ] \
+  || fail "budget_declared_is_enforced: git-hooks-verify.sh declares hook_init $(budget "$SCRIPTS/git-hooks-verify.sh") s but enforces VF_BUDGET_MS=${vfb:-?}"
 
 # 6. every network call goes through the deadline helper of its layer (controller ruling 7): hook_net in the
 #    PreToolUse code (each wired script and _v6-hook.sh), scope_net in bin/_scope.sh, gk_net in the git hooks
