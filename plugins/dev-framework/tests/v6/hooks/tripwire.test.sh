@@ -142,7 +142,8 @@ for c in "${NOLATCH_ROWS[@]}"; do
 done
 # a merge form names the merge command (line 2); the other blocks do not
 for c in 'gh pr merge 5 --repo acme/api --squash' 'gh api repos/acme/api/pulls/5/merge' "gh api graphql -f query='mutation{mergePullRequest(...)}'" \
-         'gh pr merge 5 --repo acme/api # .git/config' 'echo gh auth token; gh pr merge 5 --repo acme/api'; do   # (a block word first: the merge form still names the line)
+         'gh pr merge 5 --repo acme/api # .git/config' 'echo gh auth token; gh pr merge 5 --repo acme/api' \
+         'gh api graphql updateref mergebranch'; do   # (a merge mutation after another strike word: still the merge line)   # (a block word first: the merge form still names the line)
   n="merge_line ($c)"; sel "$n" || continue
   reset; run "$c"
   if [ "$RC" -eq 2 ] && [ "$L2" = "merge with: $P/bin/merge <pr> --repo <owner/name>" ]; then ok "$n"
@@ -151,6 +152,13 @@ done
 if sel merge_line_absent; then
   reset; run 'cat .git/config'
   if [ "$RC" -eq 2 ] && [ -z "$L2" ]; then ok merge_line_absent; else fail "merge_line_absent: rc=$RC line2='$L2'"; fi
+fi
+# the merge line is keyed on the merge match, never on the message word's text: a ref write on a repo whose NAME holds
+# "merge" (the word is then the matched API path) gets no bin/merge line; a real merge form still does (merge_line rows)
+if sel merge_line_not_from_repo_name; then
+  reset; run 'gh api -X PATCH repos/acme/merge-tools/git/refs/heads/main -f sha=1'
+  if [ "$RC" -eq 2 ] && [[ "$L1" == "devfw tripwire: '"*"' is not allowed here" ]] && [[ "$ERR" != *"bin/merge"* ]]; then ok merge_line_not_from_repo_name
+  else fail "merge_line_not_from_repo_name: rc=$RC, want 2 with no bin/merge line (stderr: $ERR)"; fi
 fi
 # the merge ERE's bound (verbs.ere comment): exactly five value-bearing flags before `merge` still match (`{0,5}`;
 # a lower bound turns this red). A 6th is the documented residual, not asserted here.
@@ -202,6 +210,10 @@ yes@@git --git-dir=.git update-ref refs/heads/main abc
 yes@@echo packed-refs; git update-ref refs/heads/main abc
 yes@@cat .git/hooks/x; gh api graphql mergepullrequest
 yes@@cat .git/refs/heads/main; gh api repos/acme/api/git/refs/heads/main
+yes@@gh api -X PATCH repos/$GITHUB_REPOSITORY/git/refs/heads/main -f sha=1
+yes@@gh api repos/$R/git/refs/heads/main
+yes@@gh api repos/o/r//git/refs/heads/main
+no@@cat repos/acme/api/.git/refs/heads/main
 no@@cat .git/refs/heads/main
 no@@ls .git/refs/tags
 no@@cat .git/config

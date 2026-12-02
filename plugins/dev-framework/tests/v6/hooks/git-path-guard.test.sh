@@ -59,8 +59,23 @@ blk gp_backslash2 "${WM//\//\\}\\.git\\config"
 case "${OSTYPE:-}" in msys*|cygwin*|darwin*) CASEFOLD=1 ;; *) CASEFOLD=0 ;; esac
 if [ "$CASEFOLD" -eq 1 ]; then blk gp_case "C:/X/.GIT/HOOKS/a"; blk gp_case2 "$WM/.Git/Config"
 else alw gp_case "C:/X/.GIT/HOOKS/a"; alw gp_case2 "$WM/.Git/Config"; fi
-# the fold on the other platforms, through the OSTYPE knob, which can only ADD the fold (it proves the branches, NOT
-# that a real macOS filesystem is case-insensitive or that this runs there)
+# the fold rule itself, run on EVERY machine: the hook's own _gp_folds (cut from the hook file, so this is the shipped
+# text) gets each OSTYPE value. Deleting any clause turns its value red here, whatever this machine's own OSTYPE is.
+# (Not proved: that a real macOS filesystem is case-insensitive.)
+if sel gp_folds_fn; then
+  FN=$(sed -n '/^_gp_folds() {$/,/^}$/p' "$HOOK")
+  got=""
+  for v in darwin22 darwin msys cygwin linux-gnu linux "" freebsd13; do
+    rc=0; bash -c "$FN"$'\n''_gp_folds "$1"' _ "$v" || rc=$?; got+="$v=$rc "
+  done
+  want="darwin22=0 darwin=0 msys=0 cygwin=0 linux-gnu=1 linux=1 =1 freebsd13=1 "
+  # ...and it is the ONLY fold rule: both sites call it, and no second clause list exists to drift from it
+  sites=$(grep -c -F -e '_gp_folds "${OSTYPE:-}"' -e '_gp_folds "${DEVFW_TEST_OSTYPE:-}"' "$HOOK"); lists=$(grep -c -F 'darwin*' "$HOOK")
+  if [ -n "$FN" ] && [ "$got" = "$want" ] && [ "$sites" -eq 1 ] && grep -q -F '_gp_folds "${OSTYPE:-}" || _gp_folds "${DEVFW_TEST_OSTYPE:-}"' "$HOOK" && [ "$lists" -eq 1 ]
+  then ok gp_folds_fn; else fail "gp_folds_fn: got '$got' want '$want'; call line found $sites (want 1), darwin* lists $lists (want 1)"; fi
+fi
+# the knob through the hook: it can only ADD the fold. On a folding machine these rows cannot fail (the real OSTYPE
+# folds first); on Linux they show the knob reaches the fold. gp_folds_fn above is what fences each clause here.
 GP_OS=darwin22 blk gp_case_darwin "$WM/.GIT/HOOKS/a"
 GP_OS=msys blk gp_case_msys "$WM/.GIT/HOOKS/a"
 # native rows, no knob: each asserts THIS platform's real rule (Linux: .GIT is another directory, allowed; Windows and

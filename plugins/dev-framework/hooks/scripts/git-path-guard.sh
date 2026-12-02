@@ -15,17 +15,21 @@ RAW=$(hook_field '.tool_input.file_path // .tool_input.notebook_path')
 [ -n "$RAW" ] || exit 0
 
 hook_fail_closed
+# _gp_folds <ostype>: 0 when <ostype> names a case-insensitive default filesystem (Windows, macOS). The ONE fold rule,
+# used for the real $OSTYPE and for the test knob alike; git-path-guard.test.sh tests it directly (gp_folds_fn), so a
+# clause deleted here goes red on any machine.
+_gp_folds() {
+  case "$1" in msys*|cygwin*|darwin*) return 0 ;; esac
+  return 1
+}
 # _gp_norm <path>: ~ expanded, made absolute, resolved, / separators, lowercase on Windows
 _gp_norm() {
   local p="$1"
   case "$p" in "~") p="$HOME" ;; "~/"*|"~\\"*) p="$HOME/${p:2}" ;; esac
   p=$(_hook_norm "$(hook_abs "$p")")
-  # a case-insensitive default filesystem (Windows, macOS): fold. DEVFW_TEST_OSTYPE (tests) can only ADD the fold (a
-  # test seam can only make a hook stricter): the real $OSTYPE folds whatever the knob says, so it never un-folds
-  local f=0
-  case "${OSTYPE:-}" in msys*|cygwin*|darwin*) f=1 ;; esac
-  case "${DEVFW_TEST_OSTYPE:-}" in msys*|cygwin*|darwin*) f=1 ;; esac
-  [ "$f" -eq 0 ] || p="${p,,}"
+  # fold when the real $OSTYPE folds OR DEVFW_TEST_OSTYPE (tests) names a folding system: the knob can only ADD the fold
+  # (a test seam can only make a hook stricter), never remove it
+  if _gp_folds "${OSTYPE:-}" || _gp_folds "${DEVFW_TEST_OSTYPE:-}"; then p="${p,,}"; fi
   case "$p" in /*|[A-Za-z]:/*) ;; *) p="/$p" ;; esac
   printf '%s\n' "$p"
 }

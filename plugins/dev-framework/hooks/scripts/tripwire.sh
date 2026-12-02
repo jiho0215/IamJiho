@@ -13,7 +13,7 @@
 #                           cspath + csflag (block: a content / status write needs one of each); `#` lines are comments
 # A latched session (<state>/latch/<session>) blocks every hit, and any command naming bin/merge. Strikes (controller
 # ruling): a block counts one only for a merge form or a ref write (TW_STRIKE_WORDS below, and the API form
-# repos/<owner>/<repo>/git/refs; a plain read of .git/refs blocks without one). The second strike in a session latches
+# repos/<anything>/git/refs; a plain read of .git/refs blocks without one). The second strike in a session latches
 # too. bin/merge reads the same latch file. bin/unlatch (the owner's terminal) clears it.
 # Word-file lines are one entry each, no comments; blank lines and CRs are dropped (an empty -F pattern would match
 # everything). A process start costs 30-60 ms on Windows, so the clean path (no vocabulary word anywhere in the
@@ -101,15 +101,21 @@ _tw_verbs
 # The strike set (controller ruling: merge and ref-write hits only), files for the child (bash builtins only):
 #   strike    the block.words lines that are ref-write / merge-mutation words (taken FROM block.words, so a word deleted
 #             there stops counting too)
-#   strike.e  the merge forms, plus the API ref path refs.e. Only the API form repos/<owner>/<repo>/git/refs strikes
-#             ("repos" anywhere in the path: /repos/..., https://api.github.com/repos/...); a read such as
-#             `cat .git/refs/heads/main` hits the block word git/refs, blocks, and is not a strike.
+#   strike.e  the merge forms, plus the API ref path refs.e. Only the API form repos/<anything>/git/refs strikes
+#             ("repos" anywhere in the path: /repos/..., https://api.github.com/repos/...; <anything> is any run of
+#             non-blanks, so repos/$GITHUB_REPOSITORY/git/refs and repos/o/r//git/refs count too); a read such as
+#             `cat .git/refs/heads/main` hits the block word git/refs, blocks, and is not a strike (`.git` is not `/git`).
+#   mergew    the strike words that are GitHub merge mutations (vocabulary words containing "merge"). With a merge
+#             form they decide the "merge with:" line, never the message word's text, which can hold a repo name.
 TW_STRIKE_WORDS=' update-ref updateref createref deleteref mergepullrequest mergebranch enablepullrequestautomerge '
-TW_REFS_ERE='repos/[^/ ]+/[^/ ]+/git/refs'
+TW_REFS_ERE='repos/[^ ]+/git/refs'
 _tw_strike() {
-  local l acc="" m=""
-  while IFS= read -r l; do [[ "$TW_STRIKE_WORDS" != *" $l "* ]] || acc+="$l"$'\n'; done < "$TW/block"
+  local l acc="" m="" mw=""
+  while IFS= read -r l; do
+    [[ "$TW_STRIKE_WORDS" != *" $l "* ]] || { acc+="$l"$'\n'; [[ "$l" != *merge* ]] || mw+="$l"$'\n'; }
+  done < "$TW/block"
   printf '%s' "$acc" > "$TW/strike"
+  printf '%s' "$mw" > "$TW/mergew"
   printf '%s\n' "$TW_REFS_ERE" > "$TW/refs.e"
   while IFS= read -r l; do m+="$l"$'\n'; done < "$TW/e.merge"
   printf '%s%s\n' "$m" "$TW_REFS_ERE" > "$TW/strike.e"
@@ -118,8 +124,9 @@ _tw_strike
 
 # The whole matching stage (every grep: the clean-path check, the per-rule classification, the latched bin/merge word)
 # runs in ONE child under ONE `timeout` for the remaining run budget (hook_run). It writes its verdict to $TW/result:
-#   KIND (none | latch | block), STRIKE (0 | 1), BINM (1 when the text names bin/merge), WORD (the hit the message
-#   names; for the message only, never for a decision).
+#   KIND (none | latch | block), STRIKE (0 | 1), BINM (1 when the text names bin/merge), MERGE (1 when a merge form or
+#   a merge-mutation word hit: the "merge with:" line), WORD (the hit the message names; for the message only, never
+#   for a decision).
 # The child exits 100 + <grep exit> when a grep fails (anything but 0 / 1); timeout ends it with 124. The parent
 # BLOCKS on both: a check that did not finish never allows.
 _tw_trim() { WORD="${WORD#"${WORD%%[![:space:]]*}"}"; WORD="${WORD%"${WORD##*[![:space:]]}"}"; }
@@ -129,7 +136,7 @@ _tw_e() { WORD=""; _tw_g -E -o -f "$1" "$TW/norm" > "$TW/hit" || true; read -r W
 _tw_has() { _tw_g -E -q -f "$1" "$TW/norm"; }
 _tw_hasf() { _tw_g -F -q -f "$1" "$TW/norm"; }
 _tw_match() {
-  local KIND=none WORD="" STRIKE=0 BINM=0
+  local KIND=none WORD="" STRIKE=0 BINM=0 MERGE=0
   # (tests) DEVFW_TEST_TRIPWIRE_CHILD_SLEEP=<s>: this child sleeps first, so the child's own bound is testable; it only ever delays
   [[ "${DEVFW_TEST_TRIPWIRE_CHILD_SLEEP:-}" =~ ^[0-9]+$ ]] && sleep "$DEVFW_TEST_TRIPWIRE_CHILD_SLEEP"
   # (tests) DEVFW_TEST_TRIPWIRE_CHILD_GREP_FAIL=1: a grep with no input file (exit 2) runs first, so the child's
@@ -150,12 +157,15 @@ _tw_match() {
       if _tw_hasf "$TW/strike" || _tw_has "$TW/strike.e"; then STRIKE=1; fi
       # WORD: a merge form first (so the "merge with:" line survives), then a ref-write word, then the API ref path;
       # otherwise the first block word, else the content / status path
-      if [ "$STRIKE" -eq 1 ]; then _tw_e "$TW/e.merge" || _tw_f "$TW/strike" || _tw_e "$TW/refs.e" || true; fi
+      if [ "$STRIKE" -eq 1 ]; then
+        if _tw_e "$TW/e.merge"; then MERGE=1; else _tw_f "$TW/strike" || _tw_e "$TW/refs.e" || true; fi
+        [ "$MERGE" -eq 1 ] || ! _tw_hasf "$TW/mergew" || MERGE=1
+      fi
       [ -n "$WORD" ] || _tw_f "$TW/block" || _tw_e "$TW/e.cspath" || true
     fi
   fi
   if [ "$KIND" = none ]; then WORD=""; ! _tw_g -F -q -e 'bin/merge' "$TW/norm" || BINM=1; fi
-  printf '%s\n%s\n%s\n%s\n' "$KIND" "$STRIKE" "$BINM" "$WORD" > "$TW/result"
+  printf '%s\n%s\n%s\n%s\n%s\n' "$KIND" "$STRIKE" "$BINM" "$MERGE" "$WORD" > "$TW/result"
 }
 export TW; export -f _tw_g _tw_trim _tw_f _tw_e _tw_has _tw_hasf _tw_match
 # the clean-path gate: ONE grep (every word and every pattern as an ERE; a `.` in a word only widens the gate, the
@@ -168,7 +178,7 @@ if [ "$MRC" -ne 0 ]; then
   if [ "$MRC" -ge 102 ] && [ "$MRC" -le 123 ]; then MRC=$(( MRC - 100 )); fi   # 100 + a grep exit (124 is timeout itself)
   hook_block "checking this command did not finish (grep exit $MRC within the ${HOOK_BUDGET}s budget), so it is not allowed unchecked; nothing was changed, retrying is safe"
 fi
-{ read -r KIND; read -r STRIKE; read -r BINM; IFS= read -r WORD; } < "$TW/result"
+{ read -r KIND; read -r STRIKE; read -r BINM; read -r MERGE; IFS= read -r WORD; } < "$TW/result"
 [ "$KIND" != none ] || [ "$BINM" = 1 ] || exit 0
 
 # the state dir and this plugin's path in the form git-hooks-session.sh prints (cygpath -m), one process for both
@@ -211,7 +221,7 @@ elif [ "$KIND" = latch ]; then
   MORE+=("$LATCH_LINE")
 else
   REASON="'$WORD' is not allowed here"
-  [[ "$WORD" != *merge* ]] || MORE+=("$MERGE_LINE")
+  [ "$MERGE" != 1 ] || MORE+=("$MERGE_LINE")   # keyed on the merge match itself, never on the word's text
   # a strike; the second one in a session latches too
   if [ "$STRIKE" -eq 1 ] && [ -n "$SID" ]; then
     printf '%s\n' "$WORD" 2>/dev/null >> "$STATE/strikes/$SID" || true
