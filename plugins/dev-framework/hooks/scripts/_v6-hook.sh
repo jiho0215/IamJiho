@@ -290,7 +290,10 @@ _hook_shadow_log() {
   for l in "$@"; do msg+=$'\n'"$l"; done
   state="${DEVFW_STATE_DIR:-${HOME:-}/.devfw}"
   [ -n "$state" ] || return 1
-  read -r sha _ < <(jq -j '.tool_input.command // ""' <<<"${HOOK_JSON:-}" 2>/dev/null | sha256sum) || return 1
+  # same bytes as the tripwire's hash (tripwire.sh: jq -j -b, then plain -j for an older jq): a Windows jq writes every
+  # LF as CRLF without -b, and a multi-line command's sha would never match the tripwire's
+  read -r sha _ < <({ jq -j -b '.tool_input.command // ""' <<<"${HOOK_JSON:-}" 2>/dev/null \
+    || jq -j '.tool_input.command // ""' <<<"${HOOK_JSON:-}" 2>/dev/null; } | sha256sum) || return 1
   [ -n "$sha" ] || return 1
   TZ=UTC printf -v now '%(%Y-%m-%dT%H:%M:%SZ)T' -1
   mkdir -p "$state/shadow" 2>/dev/null || return 1

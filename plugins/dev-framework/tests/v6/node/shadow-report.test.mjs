@@ -111,3 +111,26 @@ test('bin/shadow-report reads <state>/shadow, honours --since and --window, exit
   assert.equal(none.status, 0);
   assert.deepEqual(JSON.parse(none.stdout), { matched: [], legacyOnly: [], newOnly: [] });
 });
+
+test('sr_key_order: each adjacent swap of toolUseId > commandSha > window pairs differently', () => {
+  // toolUseId vs commandSha. L has toolUseId U and sha S. T1 shares only the toolUseId; T2 shares only the sha.
+  // toolUseId first: L-T1 (by toolUseId), T2 stays new. sha first would give L-T2 and leave T1 over.
+  const L = legacy({ toolUseId: 'U', commandSha: 'S', session: 'x' });
+  const T1 = tripwire({ toolUseId: 'U', commandSha: 'other', session: 'y', at: at(500) });
+  const T2 = tripwire({ toolUseId: 'V', commandSha: 'S', session: 'z', at: at(0) });
+  const r = pair([L], [T2, T1]);
+  assert.equal(r.matched.length, 1);
+  assert.equal(r.matched[0].by, 'toolUseId');
+  assert.equal(r.matched[0].new, T1);
+  assert.deepEqual(r.newOnly, [T2]);
+  // commandSha vs window. L (push-guard, session s1, sha S). T shares the sha, 100 s away, another toolUseId.
+  // G is a pre-push row in the same session 1 s away. sha first: L-T, G left over. Window first would give L-G.
+  const L2 = legacy({ toolUseId: '', commandSha: 'S', session: 's1' });
+  const T = tripwire({ toolUseId: 'w', commandSha: 'S', session: 'other', at: at(100) });
+  const G = gitHook({ session: 's1', at: at(1) });
+  const r2 = pair([L2], [G, T]);
+  assert.equal(r2.matched.length, 1);
+  assert.equal(r2.matched[0].by, 'commandSha');
+  assert.equal(r2.matched[0].new, T);
+  assert.deepEqual(r2.newOnly, [G]);
+});

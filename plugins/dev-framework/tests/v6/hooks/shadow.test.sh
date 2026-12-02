@@ -109,6 +109,24 @@ bash "$HOOKS/tripwire.sh" < "$TMP/tw.json" >/dev/null 2>"$TMP/.err"; RC=$?; ERR=
 if [ "$RC" = 2 ] && grep -q '^devfw tripwire: ' <<<"$ERR" && [ "$(lines "$LOG")" = "$l0" ] && [ $(( $(lines "$NEWLOG") - n0 )) = 1 ]; then ok sh_tripwire_still_exits_2
 else fail "sh_tripwire_still_exits_2: rc=$RC legacy +$(( $(lines "$LOG") - l0 )) new +$(( $(lines "$NEWLOG") - n0 )): $ERR"; fi
 
+# ---- sh_command_sha_matches_tripwire: one multi-line (and one CR-bearing) command goes to a legacy guard and to the
+# tripwire, as real hook runs; the two logged commandSha values must be equal, and equal sha256 of the raw command.
+# (A Windows jq writes LF as CRLF unless given -b, which would make a multi-line command's two hashes differ.)
+sha_pair() {  # sha_pair <label> <command> <session>
+  local label="$1" cmd="$2" sid="$3" want lsha nsha
+  want=$(printf '%s' "$cmd" | sha256sum | cut -d' ' -f1)
+  jq -cn --arg c "$cmd" --arg cwd "$W" --arg s "$sid" '{session_id:$s,tool_use_id:"toolu_sha",cwd:$cwd,tool_name:"Bash",tool_input:{command:$c}}' > "$TMP/sha.json"
+  l0=$(lines "$LOG"); n0=$(lines "$NEWLOG")
+  bash "$HOOKS/push-guard.sh" < "$TMP/sha.json" >/dev/null 2>&1; lrc=$?
+  bash "$HOOKS/tripwire.sh" < "$TMP/sha.json" >/dev/null 2>&1; nrc=$?
+  lsha=$(tail -1 "$LOG" | jq -r .commandSha | tr -d '\r'); nsha=$(tail -1 "$NEWLOG" | jq -r .commandSha | tr -d '\r')
+  if [ "$lrc" = 0 ] && [ "$nrc" = 2 ] && [ $(( $(lines "$LOG") - l0 )) = 1 ] && [ $(( $(lines "$NEWLOG") - n0 )) = 1 ] \
+     && [ "$lsha" = "$nsha" ] && [ "$lsha" = "$want" ]; then ok "sh_command_sha_matches_tripwire[$label]"
+  else fail "sh_command_sha_matches_tripwire[$label]: legacy rc=$lrc tripwire rc=$nrc legacy=$lsha tripwire=$nsha want=$want"; fi
+}
+sha_pair multi-line $'git push origin main\ngh pr merge 5 --repo acme/api --squash' sess-sha1
+sha_pair carriage-return $'git push origin main\r\ngh pr merge 5 --repo acme/api --squash' sess-sha2
+
 # ---- sh_shadow_reaches_only_the_legacy_set: hook_block itself, by hook name (the names the other hooks pass) ----
 probe() {  # probe <hook-name> <tool> -> prints the exit code of hook_block
   ( . "$HOOKS/_v6-hook.sh"; HOOK_NAME="$1"; HOOK_TOOL="$2"; HOOK_JSON='{"tool_input":{"command":"x"}}'; HOOK_CORE=""; hook_block "r" ) >/dev/null 2>&1
