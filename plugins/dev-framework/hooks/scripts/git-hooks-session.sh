@@ -28,6 +28,17 @@ if [ -z "$HOOK_CORE" ]; then echo "dev-framework v6: git hooks inactive (DEVFW_C
 P=$(devfw_path "$PLUGIN")
 MERGE_LINE="merge with: $P/bin/merge <pr> --repo <owner/name>"
 REC=""
+# detect_line: the last bin/reconcile --detect --write-last result, from a local file only (no network), so it prints
+# even when the digest's plan fetch fails. Never fails the hook.
+detect_line() {
+  local f age
+  f="$(devfw_path "${DEVFW_STATE_DIR:-$HOME/.devfw}")/detect/last.json"
+  if [ ! -f "$f" ]; then echo "detect: never run"; return 0; fi
+  age=$(jq -r '[(.findings | length), (((now - (.at | fromdateiso8601)) / 3600) | floor | if . < 0 then 0 else . end)] | join(" ")' "$f" 2>/dev/null | tr -d '\r')
+  if [[ "$age" =~ ^[0-9]+\ [0-9]+$ ]]; then echo "detect: ${age% *} findings, ${age#* } h ago (bin/reconcile --detect)"
+  else echo "detect: last result unreadable"; fi
+  return 0
+}
 # _write_record <delivery> <reason>: the session record, written through a temp file and renamed. Best effort.
 _write_record() {
   [ -n "$REC" ] || return 1
@@ -48,6 +59,7 @@ broken() {
   _write_record broken "$1" || true
   echo "dev-framework v6: git hooks NOT installed: $1; git work is blocked"
   echo "$MERGE_LINE"
+  detect_line
   exit 0
 }
 LINES=()
@@ -91,4 +103,5 @@ LINES=("${NEW[@]}")
 _write_record env-file "" || { LINES=(); broken "cannot write the session record $REC"; }
 echo "dev-framework v6: git hooks $HASH active (env-file)"
 echo "$MERGE_LINE"
+detect_line
 exit 0

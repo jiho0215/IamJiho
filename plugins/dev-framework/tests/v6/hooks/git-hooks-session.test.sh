@@ -47,6 +47,26 @@ if grep -qxF "merge with: $P/bin/merge <pr> --repo <owner/name>" <<<"$SOUT" \
    && { ! command -v cygpath >/dev/null 2>&1 || [[ "$P" =~ ^[A-Za-z]:/ ]]; }; then ok ss_prints_merge_line
 else fail "ss_prints_merge_line: '$SOUT' (P=$P)"; fi
 
+# ss_detect_line: without <state>/detect/last.json -> "detect: never run"; with it -> findings count and whole hours
+# since `at`; an unreadable file says so; a broken install still prints the line. Reads a local file only.
+ss s40
+grep -qxF "detect: never run" <<<"$SOUT" && [ "$SRC" -eq 0 ] && ok ss_detect_line_never_run \
+  || fail "ss_detect_line_never_run: rc=$SRC '$SOUT'"
+mkdir -p "$DEVFW_STATE_DIR/detect"
+AT3=$(date -u -d "@$(( $(date +%s) - 11400 ))" +%Y-%m-%dT%H:%M:%SZ)
+printf '{"findings":[{"kind":"unclaimed-branch"},{"kind":"direct-default-commit"}],"at":"%s"}\n' "$AT3" > "$DEVFW_STATE_DIR/detect/last.json"
+ss s41
+grep -qxF "detect: 2 findings, 3 h ago (bin/reconcile --detect)" <<<"$SOUT" && [ "$SRC" -eq 0 ] && ok ss_detect_line_with_last \
+  || fail "ss_detect_line_with_last: rc=$SRC '$SOUT'"
+ss s42 CLAUDE_ENV_FILE=
+grep -qxF "detect: 2 findings, 3 h ago (bin/reconcile --detect)" <<<"$SOUT" && grep -q 'NOT installed' <<<"$SOUT" \
+  && ok ss_detect_line_when_broken || fail "ss_detect_line_when_broken: '$SOUT'"
+printf 'not json' > "$DEVFW_STATE_DIR/detect/last.json"
+ss s43
+grep -qxF "detect: last result unreadable" <<<"$SOUT" && [ "$SRC" -eq 0 ] && ok ss_detect_line_unreadable \
+  || fail "ss_detect_line_unreadable: rc=$SRC '$SOUT'"
+rm -rf "$DEVFW_STATE_DIR/detect"
+
 # ss_appends_after_existing_count: the user's GIT_CONFIG_COUNT=2 keeps slots 0-1; ours is slot 2
 : > "$ENVF"
 ss s3 GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.a GIT_CONFIG_VALUE_0=x GIT_CONFIG_KEY_1=user.b GIT_CONFIG_VALUE_1=y

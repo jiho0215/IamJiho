@@ -8,19 +8,26 @@ const { readIssues, sleepMs, labelNames, claimRefs } = require('./plan-issues');
 const { ackCovers } = require('./acks');
 const { deriveState, staleCites } = require('./state');
 const gate = require('./gate');
+const detect = require('./detect');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { resolvePlanRef } = require('./fetch-plan');
 
 function parseArgs(argv) {
-  const o = { apply: false, ref: '', coreDir: '', postMerge: false };
+  const o = { apply: false, ref: '', coreDir: '', postMerge: false, detect: false, writeLast: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--apply') o.apply = true;
     else if (a === '--post-merge') o.postMerge = true;
+    else if (a === '--detect') o.detect = true;
+    else if (a === '--write-last') o.writeLast = true;
     else if (a === '--core-dir') o.coreDir = argv[++i];
     else if (a === '--ref') o.ref = argv[++i];
     else throw new ConfigError(`unknown argument: ${a}`);
   }
   if (!o.coreDir) throw new ConfigError('--core-dir is required');
+  if (o.writeLast && !o.detect) throw new ConfigError('--write-last requires --detect');
   return o;
 }
 
@@ -243,11 +250,27 @@ function postMerge(o, config, gh) {
   return { exitCode: out.staleMerges.length || out.unverifiable.length ? 9 : 0, result: out };
 }
 
+// --detect: read-only findings, exit 9 when any. --write-last records the result for the session-start line.
+function runDetect(o, config, gh, env) {
+  const now = Date.now();
+  const { findings } = detect.run({ config, gh, now });
+  if (o.writeLast) {
+    const dir = path.join(env.DEVFW_STATE_DIR || path.join(os.homedir(), '.devfw'), 'detect');
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, `last.json.${process.pid}.tmp`);
+    const at = new Date(now).toISOString().slice(0, 19) + 'Z';
+    fs.writeFileSync(tmp, JSON.stringify({ findings, at }) + '\n');
+    fs.renameSync(tmp, path.join(dir, 'last.json'));
+  }
+  return { exitCode: findings.length ? 9 : 0, result: { findings } };
+}
+
 function run({ argv, gh, env = process.env }) {
   try {
     const o = parseArgs(argv);
     const config = loadConfig({ coreDir: o.coreDir, env });
     if (!config.plan.repo) throw new ConfigError('plan.repo is not configured');
+    if (o.detect) return runDetect(o, config, gh, env);
     return o.postMerge ? postMerge(o, config, gh) : reconcile(o, config, gh);
   } catch (e) {
     if (e instanceof ConfigError || e instanceof PlanError) return { exitCode: 2, result: { error: e.message } };
