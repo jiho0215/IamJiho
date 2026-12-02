@@ -2,10 +2,11 @@
 # push-guard.sh (v6): force/delete, default-branch, unclaimed t/<n>- and needs-ack pushes are blocked.
 set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$DIR/_legacy-modes.sh"; lg_drive "$0"
 HOOK="${PG_HOOK:-$DIR/../../../hooks/scripts/push-guard.sh}"
 CLAIM="$DIR/../../../bin/claim"
 [ -x "$HOOK" ] || { echo "FAIL: hooks/scripts/push-guard.sh missing or not executable"; exit 1; }
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT; lg_init push-guard
 g() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 fail() { echo "FAIL: $*"; exit 1; }
@@ -13,7 +14,7 @@ unset DEVFW_CONFIG DEVFW_CORE_DIR CDPATH
 
 CORE="$TMP/core"; mkdir -p "$CORE" "$TMP/fakebin"
 CFG='{"plan":{"repo":"acme/core"},"repos":{"api":{"github":"acme/api","default":"main"}}}'
-echo "$CFG" > "$CORE/orchestrator.json"
+echo "$CFG" > "$CORE/orchestrator.json"; lg_cfg "$CORE/orchestrator.json"
 
 # origin (bare) behind the insteadOf trick; W is the managed work clone, U an unmanaged one.
 g init -q --bare "$TMP/origin.git"
@@ -40,7 +41,9 @@ chmod +x "$TMP/fakebin/gh"
 export PATH="$TMP/fakebin:$PATH" DEVFW_CORE_DIR="$CORE" GH_LOG="$TMP/gh.log"
 
 run() {  # run <cwd> <command>
+  lg_pre
   ERR=$(jq -cn --arg c "$2" --arg cwd "$1" '{tool_name:"Bash",cwd:$cwd,tool_input:{command:$c}}' | bash "$HOOK" 2>&1 >/dev/null); RC=$?
+  lg_post
   ERR="${ERR//$'\r'/}"
 }
 expect() { [ "$RC" = "$1" ] || fail "$2: rc=$RC want $1 (stderr: $ERR)"; }
@@ -461,10 +464,10 @@ run "$W" 'git push up t/41-x'; expect 2 "claim looked up on the push's remote"
 says 'no claim for issue 41' "remote-specific claim text"
 
 # allowForce
-echo '{"plan":{"repo":"acme/core"},"repos":{"api":{"github":"acme/api","default":"main"}},"hooks":{"pushGuard":{"allowForce":true}}}' > "$CORE/orchestrator.json"
+echo '{"plan":{"repo":"acme/core"},"repos":{"api":{"github":"acme/api","default":"main"}},"hooks":{"pushGuard":{"allowForce":true}}}' > "$CORE/orchestrator.json"; lg_cfg "$CORE/orchestrator.json"
 run "$W" 'git push --force-with-lease origin t/41-x'; expect 0 "allowForce lets a force push through"
 run "$W" 'git push --force origin main'; expect 2 "allowForce does not open the default branch"
-echo "$CFG" > "$CORE/orchestrator.json"
+echo "$CFG" > "$CORE/orchestrator.json"; lg_cfg "$CORE/orchestrator.json"
 
 # a broken parser
 mkdir -p "$TMP/badnode"; printf '#!/bin/bash\nexit 1\n' > "$TMP/badnode/node"; chmod +x "$TMP/badnode/node"

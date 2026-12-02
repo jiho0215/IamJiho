@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+'use strict';
+// bin/shadow-report [--since <ISO>] [--window <s>]: pairs <state>/shadow/legacy.jsonl with new.jsonl; stdout JSON
+// {"matched":[...],"legacyOnly":[...],"newOnly":[...]}.
+const path = require('node:path');
+const { run } = require(path.join(__dirname, '..', 'lib', 'shadow-report.js'));
+try {
+  const { result, warnings } = run({ argv: process.argv.slice(2), env: process.env });
+  for (const w of warnings) process.stderr.write(`shadow-report: ${w}\n`);
+  process.stdout.write(JSON.stringify(result) + '\n');
+} catch (e) {
+  process.stdout.write(JSON.stringify({ error: e.message }) + '\n');
+  process.exitCode = 1;
+}

@@ -265,10 +265,48 @@ hook_field() {
   [ -z "$v" ] || printf '%s\n' "${v//$'\r'/}"
 }
 
+# ---- shadow period (Plan 3b Task 10) ----
+# Only the legacy Bash guards (push-guard, claim-guard, merge-gate-hook, and plan-edit-guard on a Bash payload) can
+# shadow: with hooks.legacyGuards "shadow" (the default) their hook_block logs the block to
+# <state>/shadow/legacy.jsonl and exits 0; "block" keeps exit 2. Every other hook (the tripwire, git-path-guard, the
+# git hooks, plan-edit-guard's Edit path) always exits 2. Anything unreadable or unexpected (config unreadable, jq
+# missing, a value that is not "shadow", a log row that cannot be written) stays a block: nothing here can only loosen.
+_hook_shadow_applies() {
+  case "${HOOK_NAME:-}" in
+    push-guard|claim-guard|merge-gate-hook) ;;
+    plan-edit-guard) [ "${HOOK_TOOL:-}" = Bash ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  local m
+  m=$(hook_cfg '.hooks.legacyGuards' shadow) || return 1
+  [ "$m" = shadow ]
+}
+# _hook_shadow_log <reason> [more lines...]: one row {"at","session","toolUseId","hook","reason","commandSha"}; reason
+# is the whole message (stderr line 1 after "devfw <hook>: ", then the more-lines), commandSha the sha256 of the raw
+# command (what the tripwire logs, so the report can pair them). Returns 1 when the row was not written.
+_hook_shadow_log() {
+  local msg="$1" l state sha now
+  shift
+  for l in "$@"; do msg+=$'\n'"$l"; done
+  state="${DEVFW_STATE_DIR:-${HOME:-}/.devfw}"
+  [ -n "$state" ] || return 1
+  read -r sha _ < <(jq -j '.tool_input.command // ""' <<<"${HOOK_JSON:-}" 2>/dev/null | sha256sum) || return 1
+  [ -n "$sha" ] || return 1
+  TZ=UTC printf -v now '%(%Y-%m-%dT%H:%M:%SZ)T' -1
+  mkdir -p "$state/shadow" 2>/dev/null || return 1
+  jq -cn --arg at "$now" --arg session "${HOOK_SESSION:-}" --arg tu "${HOOK_TOOL_USE_ID:-}" --arg hook "${HOOK_NAME:-}" \
+    --arg reason "$msg" --arg sha "$sha" \
+    '{at:$at, session:$session, toolUseId:$tu, hook:$hook, reason:$reason, commandSha:$sha}' 2>/dev/null \
+    | tr -d '\r' >> "$state/shadow/legacy.jsonl" 2>/dev/null || return 1
+  [ "${PIPESTATUS[0]}" -eq 0 ]
+}
+
 # hook_block <reason> [more lines...]: stderr line 1 is "devfw <hook>: <reason>"; exit 2 (blocks the tool call).
+# A legacy Bash guard in shadow mode logs the block instead and exits 0 (see above).
 hook_block() {
   trap - ERR EXIT
   _hook_cleanup
+  if _hook_shadow_applies && _hook_shadow_log "$@"; then exit 0; fi
   echo "devfw ${HOOK_NAME:-hook}: $1" >&2
   shift
   local l

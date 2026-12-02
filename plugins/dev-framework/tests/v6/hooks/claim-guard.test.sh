@@ -2,10 +2,11 @@
 # claim-guard.sh (v6): creating a t/<n>-<slug> branch in a managed repo needs a claim on origin for issue <n>.
 set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$DIR/_legacy-modes.sh"; lg_drive "$0"
 HOOK="${CG_HOOK:-$DIR/../../../hooks/scripts/claim-guard.sh}"
 CLAIM="$DIR/../../../bin/claim"
 [ -x "$HOOK" ] || { echo "FAIL: hooks/scripts/claim-guard.sh missing or not executable"; exit 1; }
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT; lg_init claim-guard
 g() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 fail() { echo "FAIL: $*"; exit 1; }
@@ -13,7 +14,7 @@ unset DEVFW_CONFIG DEVFW_CORE_DIR CDPATH
 P() { cygpath -m "$1" 2>/dev/null || echo "$1"; }
 
 CORE="$TMP/core"; mkdir -p "$CORE"
-echo '{"plan":{"repo":"acme/core"},"repos":{"api":{"github":"acme/api","default":"main"}}}' > "$CORE/orchestrator.json"
+echo '{"plan":{"repo":"acme/core"},"repos":{"api":{"github":"acme/api","default":"main"}}}' > "$CORE/orchestrator.json"; lg_cfg "$CORE/orchestrator.json"
 
 g init -q --bare "$TMP/origin.git"
 g clone -q "$TMP/origin.git" "$TMP/W" 2>/dev/null
@@ -31,7 +32,9 @@ g init -q "$TMP/U"; git -C "$TMP/U" remote add origin https://github.com/other/x
 export DEVFW_CORE_DIR="$CORE"
 
 run() {  # run <cwd> <command>
+  lg_pre
   ERR=$(jq -cn --arg c "$2" --arg cwd "$1" '{tool_name:"Bash",cwd:$cwd,tool_input:{command:$c}}' | bash "$HOOK" 2>&1 >/dev/null); RC=$?
+  lg_post
   ERR="${ERR//$'\r'/}"
 }
 expect() { [ "$RC" = "$1" ] || fail "$2: rc=$RC want $1 (stderr: $ERR)"; }
@@ -226,6 +229,8 @@ says 'devfw claim-guard: time budget ran out' "budget text"
 [ $((SECONDS - T0)) -le 6 ] || fail "budget run took $((SECONDS - T0))s (budget 4s)"
 
 # no core dir
+lg_pre
 ERR=$(jq -cn --arg cwd "$W" '{tool_name:"Bash",cwd:$cwd,tool_input:{command:"git switch -c t/43-z"}}' | env -u DEVFW_CORE_DIR bash "$HOOK" 2>&1 >/dev/null); RC=$?
+lg_post
 expect 0 "DEVFW_CORE_DIR unset"
 echo "claim-guard: all passed"

@@ -2,14 +2,15 @@
 # merge-gate-hook.sh (scenario A7): gh pr merge is blocked unless bin/merge-gate passes the PR.
 set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$DIR/_legacy-modes.sh"; lg_drive "$0"
 HOOK="$DIR/../../../hooks/scripts/merge-gate-hook.sh"
 [ -x "$HOOK" ] || { echo "FAIL: hooks/scripts/merge-gate-hook.sh missing or not executable"; exit 1; }
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT; lg_init merge-gate-hook
 fail() { echo "FAIL: $*"; exit 1; }
 unset DEVFW_CONFIG DEVFW_CORE_DIR CDPATH
 
 CORE="$TMP/core"; mkdir -p "$CORE" "$TMP/bin"
-echo '{"plan":{"repo":"acme/core"},"repos":{"api":{"github":"acme/api"}}}' > "$CORE/orchestrator.json"
+echo '{"plan":{"repo":"acme/core"},"repos":{"api":{"github":"acme/api"}}}' > "$CORE/orchestrator.json"; lg_cfg "$CORE/orchestrator.json"
 LOG="$TMP/gate.log"; LLOG="$TMP/lease.log"; : > "$LOG"; : > "$LLOG"
 # Stub merge-gate: logs argv, canned JSON by --pr.
 cat > "$TMP/bin/merge-gate" <<'STUB'
@@ -37,7 +38,7 @@ chmod +x "$TMP/bin/merge-gate" "$TMP/bin/lease"
 export DEVFW_CORE_DIR="$CORE" DEVFW_BIN_DIR="$TMP/bin" STUB_LOG="$LOG" STUB_LLOG="$LLOG"
 
 mkdir -p "$TMP/hooktmp"
-runin() { ERR=$(jq -cn --arg c "$2" --arg cwd "$1" '{tool_name:"Bash",cwd:$cwd,tool_input:{command:$c}}' | TMPDIR="$TMP/hooktmp" bash "$HOOK" 2>&1 >/dev/null); RC=$?; ERR="${ERR//$'\r'/}"; }
+runin() { lg_pre; ERR=$(jq -cn --arg c "$2" --arg cwd "$1" '{tool_name:"Bash",cwd:$cwd,tool_input:{command:$c}}' | TMPDIR="$TMP/hooktmp" bash "$HOOK" 2>&1 >/dev/null); RC=$?; lg_post; ERR="${ERR//$'\r'/}"; }
 run() { runin "$TMP" "$1"; }
 expect() { [ "$RC" = "$1" ] || fail "$2: rc=$RC want $1 (stderr: $ERR)"; }
 
@@ -288,7 +289,9 @@ expect 2 "R35e Imp3: 27 KB of gh pr words, merge on the next line"
 # (1 MB is past the Windows command-line limit, so the command goes to jq through a file, not --arg)
 printf '%s' "echo $(printf 'repos/%.0s' $(seq 170000)) \$($(printf '$(%.0s' $(seq 60000)); printf -v x 'import os; os.system(\"gh pr merge 1 --repo acme/api\")'; $PYS" > "$TMP/big.txt"
 t0=$(date +%s%N)
+lg_pre
 ERR=$(jq -cn --rawfile c "$TMP/big.txt" --arg cwd "$TMP" '{tool_name:"Bash",cwd:$cwd,tool_input:{command:$c}}' | TMPDIR="$TMP/hooktmp" bash "$HOOK" 2>&1 >/dev/null); RC=$?
+lg_post
 ms=$(( ($(date +%s%N) - t0) / 1000000 ))
 expect 2 "R35e: 1 MB whole-command row over repos/ words"
 [ "$ms" -lt 10000 ] || fail "R35e: 1 MB repos/ row took ${ms} ms (bound 10000; the hook timeout is 30 s)"

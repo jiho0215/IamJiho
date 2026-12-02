@@ -2,9 +2,10 @@
 # plan-edit-guard.sh (scenario A7): only the lease holder edits the plan.
 set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$DIR/_legacy-modes.sh"; lg_drive "$0"
 HOOK="$DIR/../../../hooks/scripts/plan-edit-guard.sh"
 [ -x "$HOOK" ] || { echo "FAIL: hooks/scripts/plan-edit-guard.sh missing or not executable"; exit 1; }
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT; lg_init plan-edit-guard
 g() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
 fail() { echo "FAIL: $*"; exit 1; }
 unset DEVFW_CONFIG DEVFW_CORE_DIR CDPATH
@@ -16,12 +17,15 @@ mkdir -p "$CORE/docs/plan" "$CORE/.orchestrator"
 printf 'orchestrator: 00000000000000aa · box1 · since 2026-11-16T00:00:00Z\n\n# Start here\n' > "$CORE/docs/plan/START-HERE.md"
 echo plan > "$CORE/docs/plan/PLAN.md"; echo readme > "$CORE/README.md"
 g -C "$CORE" add -A; g -C "$CORE" commit -qm init; g -C "$CORE" push -q origin main
-echo '{"plan":{"repo":"acme/core"}}' > "$CORE/orchestrator.json"
+echo '{"plan":{"repo":"acme/core"}}' > "$CORE/orchestrator.json"; lg_cfg "$CORE/orchestrator.json"
 echo 00000000000000aa > "$CORE/.orchestrator/lease"
 export DEVFW_CORE_DIR="$CORE"
 
 # run <json> -> RC, ERR (stderr)
-run() { ERR=$(printf '%s' "$1" | bash "$HOOK" 2>&1 >/dev/null); RC=$?; ERR="${ERR//$'\r'/}"; }
+run() {  # the Edit path (any non-Bash payload) stays a real exit 2 in both modes
+  LG_REAL2_OK=0; [[ "$1" =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"Bash\" ]] || LG_REAL2_OK=1
+  lg_pre; ERR=$(printf '%s' "$1" | bash "$HOOK" 2>&1 >/dev/null); RC=$?; lg_post; ERR="${ERR//$'\r'/}"
+}
 edit() { printf '{"tool_name":"Edit","cwd":"%s","tool_input":{"file_path":"%s"}%s}' "$CORE" "$1" "${2:-}"; }
 bash_() { jq -cn --arg c "$1" --arg cwd "${2:-$CORE}" '{tool_name:"Bash",cwd:$cwd,tool_input:{command:$c}}'; }
 expect() { [ "$RC" = "$1" ] || fail "$2: rc=$RC want $1 (stderr: $ERR)"; }
