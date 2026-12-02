@@ -399,7 +399,8 @@ if sel linear_time; then
   # so each 1 MB row is compared with a tiny payload of the SAME shape, measured in the same run (min of 5 each):
   # what the extra megabyte costs must stay under 500 ms. 8 MB keeps an absolute limit; a tiny allow < 1000 ms
   # catches a startup-cost regression the delta cannot see.
-  mkbig 0 ' && git push origin x' "$TMP/t0.json"; reset; ms_best "$TMP/t0.json" 0 1000; rta=$RC; mta=$MS   # the absolute floor
+  jq -cn '{session_id:"s1",tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:"git status"}}' > "$TMP/ts.json"; reset; ms_best "$TMP/ts.json" 0 1000; rta=$RC; mta=$MS   # the absolute floor: a tiny git call
+  mkbig 0 ' && git push origin x' "$TMP/t0.json"
   reset; ms_min "$TMP/t0.json" 0; rt0=$RC; mt0=$MS
   mkbig 0 ' && git push --no-verify' "$TMP/tv.json"; reset; ms_min "$TMP/tv.json" 2; rtv=$RC; mtv=$MS
   mkbig 1000000 ' && git push origin x' "$TMP/b1.json"; reset; ms_min "$TMP/b1.json" 0; r1=$RC; m1=$MS
