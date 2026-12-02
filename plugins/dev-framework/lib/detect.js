@@ -32,6 +32,8 @@ function d1(gh, repo, out) {
     const m = /^t\/(\d+)-/.exec(name);
     if (!m) continue;
     const cmp = gh.api('GET', `repos/${repo.github}/compare/${refPath(repo.default)}...${refPath(name)}`);
+    // Nothing ahead of the default (fast-forward or rebase merged, branch not deleted): nothing left to claim.
+    if (cmp && cmp.ahead_by === 0) continue;
     const commits = (cmp && Array.isArray(cmp.commits)) ? cmp.commits : [];
     if (!claimedBy(commits, m[1])) {
       out.push({ kind: 'unclaimed-branch', repo: repo.github, ref: name, detail: `${name}: no commit vs ${repo.default} carries Claim-Issue: ${m[1]} (${commits.length} commit(s) compared)` });
@@ -39,9 +41,22 @@ function d1(gh, repo, out) {
   }
 }
 
+// Merged PRs of the window, any base (bin/merge gates every code-repo PR). Newest-updated first, and paging stops at
+// the first page whose oldest row was last updated before the cutoff: merged_at <= updated_at, so nothing later can
+// be in the window. Never reads the whole closed history.
+function mergedInWindow(gh, repo, cutoff) {
+  const prs = [];
+  for (let page = 1; ; page++) {
+    const rows = gh.api('GET', `repos/${repo.github}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`);
+    if (!Array.isArray(rows)) throw new Error(`expected an array of pulls from ${repo.github}`);
+    for (const p of rows) if (p.merged_at && Date.parse(p.merged_at) >= cutoff) prs.push(p);
+    const last = rows[rows.length - 1];
+    if (rows.length < 100 || (last && last.updated_at && Date.parse(last.updated_at) < cutoff)) return prs;
+  }
+}
+
 function d2(gh, repo, cutoff, out) {
-  const prs = gh.paginate(`repos/${repo.github}/pulls?state=closed`).filter((p) =>
-    p.merged_at && Date.parse(p.merged_at) >= cutoff && p.base && p.base.ref === repo.default);
+  const prs = mergedInWindow(gh, repo, cutoff);
   for (const p of prs) {
     const sha = p.head && p.head.sha;
     const st = gh.api('GET', `repos/${repo.github}/commits/${sha}/status`);

@@ -259,8 +259,13 @@ function runDetect(o, config, gh, env) {
     fs.mkdirSync(dir, { recursive: true });
     const tmp = path.join(dir, `last.json.${process.pid}.tmp`);
     const at = new Date(now).toISOString().slice(0, 19) + 'Z';
-    fs.writeFileSync(tmp, JSON.stringify({ findings, at }) + '\n');
-    fs.renameSync(tmp, path.join(dir, 'last.json'));
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({ findings, at }) + '\n');
+      fs.renameSync(tmp, path.join(dir, 'last.json'));
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }
+      throw e;
+    }
   }
   return { exitCode: findings.length ? 9 : 0, result: { findings } };
 }
