@@ -12,9 +12,10 @@
 #     off unless hooks.pushGuard.allowForce;
 #   4 refs/tags/* and refs/devfw/* skip 5-7; any other non-branch destination blocks;
 #   5 the managed repo's default branch is merged through bin/merge, never pushed;
-#   5b the plan repo only, a non-deletion: when the pushed range (<local sha> ^<remote sha> --not --remotes; for a new
-#     branch <local sha> --not --remotes: the commits not yet on the remote, so main merged in does not count) has a
-#     commit touching <plan.path>/, the plan-edit lease must hold
+#   5b the plan repo only, a non-deletion: when the pushed range (<local sha>, minus the remote sha and the
+#     remote-tracking refs of the plan repo's own remotes: the commits not yet on the plan repo, so main merged in does
+#     not count) has an ordinary commit touching <plan.path>/, or a merge whose combined diff names a plan path (it
+#     differs from every parent there), the plan-edit lease must hold
 #     (gk_lease_check, reason prefix "plan change in pushed range: "). This catches a plan commit made with the
 #     pre-commit hook skipped, or made before the lease moved;
 #   6 t/<n>-...: claimed (scope_claim_ok), unless the line is bin/claim's own create-only push (_gk_claim_push_exempt);
@@ -22,7 +23,7 @@
 # Every network call goes through gk_net (constant 20 s bound); scope_claim_ok's go through scope_net -> gk_net.
 
 gk_pre_push() {
-  local remote="$1" url="$2" in="$3" raw slug line lref lsha rref rsha first="" b n def rc out lab
+  local remote="$1" url="$2" in="$3" raw slug line lref lsha rref rsha first="" b n def rc out lab r
   local -a lines=() range=()
   raw=$(git config --get "remote.$remote.url" 2>/dev/null) || raw=""
   slug=$(gk_managed "${raw%$'\r'}" "$remote" "$url")
@@ -59,10 +60,21 @@ gk_pre_push() {
     # 5b: the plan-edit lease over the pushed range (the plan repo only; a deletion pushes no commits)
     if [ "$slug" = "$GK_PLAN_REPO" ] && ! [[ "$lsha" =~ ^0+$ ]]; then
       # the commits this push brings to the remote: reachable from the local sha and from neither the remote sha (when
-      # the branch exists there) nor any remote-tracking ref. A merge of main brings main's commits in, but they are
-      # already on the remote, so a plan change the holder landed there is not this pusher's.
-      if [[ "$rsha" =~ ^0+$ ]]; then range=("$lsha" --not --remotes); else range=("$lsha" "^$rsha" --not --remotes); fi
-      rc=0; out=$(git log --format=%H --name-only "${range[@]}" -- "$GK_PLAN_PATH/" 2>/dev/null) || rc=$?
+      # the branch exists there) nor the remote-tracking refs of a remote whose raw URL names the PLAN repo. A merge of
+      # main brings main's commits in, but they are already on the plan repo, so a plan change the holder landed there
+      # is not this pusher's. Another remote's tracking refs prove nothing (a throwaway remote would launder a commit).
+      range=("$lsha")
+      [[ "$rsha" =~ ^0+$ ]] || range+=("^$rsha")
+      range+=(--not)
+      _gk_plan_remotes
+      for r in "${GK_PLAN_REMOTES[@]}"; do range+=("--remotes=$r/*"); done
+      # per path, the way pre-commit judges a merge conclusion: an ordinary commit counts when it touches the plan
+      # path; a merge counts only for plan paths that differ from EVERY parent (the combined diff), so a merge of main
+      # into a branch that carries its own (already pushed) plan diff is not a new plan change, and an evil merge is
+      rc=0; out=$(git log --no-merges --full-history --format= --name-only "${range[@]}" -- "$GK_PLAN_PATH/" 2>/dev/null) || rc=$?
+      [ "$rc" -eq 0 ] || gk_block "cannot list the pushed range (git log exit $rc)" "$slug" "$rref"
+      [ -z "${out//[$'\r\n']/}" ] || gk_lease_check "plan change in pushed range: " "$slug" "$rref"
+      rc=0; out=$(git log --merges --full-history --diff-merges=combined --format= --name-only "${range[@]}" -- "$GK_PLAN_PATH/" 2>/dev/null) || rc=$?
       [ "$rc" -eq 0 ] || gk_block "cannot list the pushed range (git log exit $rc)" "$slug" "$rref"
       [ -z "${out//[$'\r\n']/}" ] || gk_lease_check "plan change in pushed range: " "$slug" "$rref"
     fi
@@ -83,6 +95,22 @@ gk_pre_push() {
         || gk_block "issue $n needs-ack: acknowledge the plan change before pushing" "$slug" "$rref"
     fi
   done
+  return 0
+}
+
+# _gk_plan_remotes: GK_PLAN_REMOTES = the remotes whose raw URL (remote.<r>.url) names the plan repo, config order.
+# A name outside [A-Za-z0-9._-] is left out (its tracking refs then prove nothing, which only makes 5b stricter).
+_gk_plan_remotes() {
+  local line key url r
+  GK_PLAN_REMOTES=()
+  [ -n "$GK_PLAN_REPO" ] || return 0
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    key="${line%% *}"; url="${line#* }"
+    r="${key#remote.}"; r="${r%.url}"
+    [[ "$r" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    [ "$(gk_managed "$url")" = "$GK_PLAN_REPO" ] && GK_PLAN_REMOTES+=("$r")
+  done < <(git config --get-regexp '^remote\..*\.url$' 2>/dev/null)
   return 0
 }
 

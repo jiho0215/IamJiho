@@ -246,6 +246,20 @@ plumb_t "$W" t/88-x
 mkdir -p "$W/.git/refs/remotes/origin/t" && printf 'garbage\n' > "$W/.git/refs/remotes/origin/t/88-x"
 traced_block pc_loose_garbage_evidence_busy "$W" "devfw pre-commit: no claim for issue 88"
 rm -f "$W/.git/refs/remotes/origin/t/88-x"
+# pc_null_oid_evidence_busy (N2): a loose tracking ref holding the null object id is not evidence (git refuses it)
+plumb_t "$W" t/84-x
+printf '%s\n' 0000000000000000000000000000000000000000 > "$W/.git/refs/remotes/origin/t/84-x"
+traced_block pc_null_oid_evidence_busy "$W" "devfw pre-commit: no claim for issue 84"
+rm -f "$W/.git/refs/remotes/origin/t/84-x"
+# pc_null_oid_packed_busy (N2): the same as a packed-refs line (no loose file); git's for-each-ref still lists the
+# null ref, so the full path answers "issue 85 is claimed as t/85-x" (deferred-minor territory); it blocks either way
+plumb_t "$W" t/85-x
+[ -f "$W/.git/packed-refs" ] || printf '# pack-refs with: peeled fully-peeled sorted \n' > "$W/.git/packed-refs"
+cp "$W/.git/packed-refs" "$TMP/packed.bak"
+printf '%s refs/remotes/origin/t/85-x\n' 0000000000000000000000000000000000000000 >> "$W/.git/packed-refs"
+[ ! -e "$W/.git/refs/remotes/origin/t/85-x" ] || fx_die "t/85-x: a loose file exists"
+traced_block pc_null_oid_packed_busy "$W" "issue 85"
+cp "$TMP/packed.bak" "$W/.git/packed-refs"
 # pc_case_slug_not_fast: HEAD names t/41-X. On a case-insensitive file system the loose origin/t/41-x file also
 # answers for refs/remotes/origin/t/41-X, so only the fast path's own name check keeps it from counting as evidence
 g -C "$W" checkout -q main && hk git -C "$W" commit -q --allow-empty -m refresh-41X >/dev/null 2>&1 \
@@ -481,6 +495,61 @@ B=$(head_of "$CORE")
 expect pc_merge_conclusion_own_plan_edit_blocks block "devfw pre-commit: only the lease holder commits plan changes" \
   hk git -C "$CORE" commit -q --no-edit && unmoved pc_merge_conclusion_own_plan_edit_blocks "$CORE" "$B"
 g -C "$CORE" merge --abort 2>/dev/null; clean "$CORE"; g -C "$CORE" checkout -q main || fx_die "CORE main (merge)"
+
+# ============ fix round 2
+# pc_merge_conclusion_own_plan_delete_blocks (N1): main adds docs/plan/B.md, a near copy of A.md; the non-holder
+# concludes a conflicted merge and also deletes A.md. Rename detection would pair that deletion with B.md's addition
+# and hide it (the staged list shows only B.md, which came from main); without renames A.md's deletion is checked.
+lines20() { local i; for ((i = 1; i <= 20; i++)); do echo "plan line $i of the shared plan document"; done; }
+g -C "$TMP/hs" pull -q && lines20 > "$TMP/hs/docs/plan/A.md" && g -C "$TMP/hs" add -A && g -C "$TMP/hs" commit -q -m "holder A" \
+  && g -C "$TMP/hs" push -q origin main && g -C "$CORE" fetch -q origin || fx_die "holder A.md"
+g -C "$CORE" checkout -q -b pd origin/main && echo "branch side 3" > "$CORE/README.md" && g -C "$CORE" add README.md \
+  && g -C "$CORE" commit -q -m pd || fx_die "pd"
+{ lines20; echo "one more line"; } > "$TMP/hs/docs/plan/B.md" && echo "main side 3" > "$TMP/hs/README.md" \
+  && g -C "$TMP/hs" add -A && g -C "$TMP/hs" commit -q -m "holder B" && g -C "$TMP/hs" push -q origin main \
+  && g -C "$CORE" fetch -q origin || fx_die "holder B.md"
+g -C "$CORE" merge -q origin/main >/dev/null 2>&1 && fx_die "pd: the merge did not stop on a conflict"
+echo resolved > "$CORE/README.md" && g -C "$CORE" add README.md && g -C "$CORE" rm -q docs/plan/A.md || fx_die "pd resolve"
+[ "$(git -C "$CORE" diff --cached --name-only -- docs/plan/ | tr -d '\r')" = docs/plan/B.md ] \
+  || fx_die "pd: rename detection does not hide A.md's deletion (the row would not discriminate)"
+B=$(head_of "$CORE")
+expect pc_merge_conclusion_own_plan_delete_blocks block "devfw pre-commit: only the lease holder commits plan changes" \
+  hk git -C "$CORE" commit -q --no-edit && unmoved pc_merge_conclusion_own_plan_delete_blocks "$CORE" "$B"
+g -C "$CORE" merge --abort 2>/dev/null; clean "$CORE"; g -C "$CORE" checkout -q main || fx_die "CORE main (pd)"
+
+# pp_plan_range_merge_into_branch_with_plan_diff_allowed (R1): the holder pushed p/h-x carrying docs/plan/H.md; the
+# holder then lands docs/plan/M2.md on main; a non-holder merges main into p/h-x, adds a non-plan commit and pushes.
+# The merge differs from each parent over docs/plan/ as a whole, but per path every plan file equals one parent's
+# version (combined diff empty): no plan change of the pusher's. (pp_plan_range_merge_own_edit_blocks is the twin.)
+tok "$FX_TOKEN"
+g -C "$CORE" checkout -q -b ph origin/main && echo h > "$CORE/docs/plan/H.md" && g -C "$CORE" add docs/plan/H.md \
+  && g -C "$CORE" commit -q -m ph || fx_die "ph"
+hk git -C "$CORE" push -q origin HEAD:refs/heads/p/h-x || fail "pp_plan_range_merge_into_branch_with_plan_diff_allowed: setup: the holder's push was refused"
+g -C "$TMP/hs" pull -q && echo m2 > "$TMP/hs/docs/plan/M2.md" && g -C "$TMP/hs" add -A && g -C "$TMP/hs" commit -q -m "holder M2" \
+  && g -C "$TMP/hs" push -q origin main && g -C "$CORE" fetch -q origin || fx_die "holder M2.md"
+tok "$NOTHOLDER"
+g -C "$CORE" merge -q --no-edit origin/main && echo x > "$CORE/x.txt" && g -C "$CORE" add x.txt && g -C "$CORE" commit -q -m x \
+  || fx_die "ph merge"
+[ -n "$(git -C "$CORE" log --format=%H --name-only HEAD "^$(git -C "$CORE" rev-parse origin/p/h-x | tr -d '\r')" -- docs/plan/ | tr -d '\r')" ] \
+  || fx_die "ph: the merge is TREESAME over docs/plan/ (the row would not discriminate)"
+PH=$(head_of "$CORE")
+expect pp_plan_range_merge_into_branch_with_plan_diff_allowed 0 - hk git -C "$CORE" push -q origin HEAD:refs/heads/p/h-x \
+  && { [ "$(git -C "$TMP/core.git" rev-parse refs/heads/p/h-x | tr -d '\r')" = "$PH" ] \
+         && ok pp_plan_range_merge_into_branch_with_plan_diff_allowed \
+         || fail "pp_plan_range_merge_into_branch_with_plan_diff_allowed: p/h-x did not land"; }
+
+# pp_plan_range_laundered_via_other_remote_blocks (O1): a non-holder's plan commit is first pushed to a throwaway
+# remote (unmanaged, so pre-push lets it through and git writes refs/remotes/tmp/*); only the plan repo's own remotes'
+# tracking refs count as "already there", so the push to origin still meets the lease
+g -C "$CORE" checkout -q -b pl origin/main && echo l > "$CORE/docs/plan/L.md" && g -C "$CORE" add docs/plan/L.md \
+  && g -C "$CORE" commit -q -m pl || fx_die "pl"
+g init -q --bare "$TMP/tmp.git" && git -C "$CORE" remote add tmp "$(mp "$TMP/tmp.git")" || fx_die "tmp remote"
+hk git -C "$CORE" push -q tmp HEAD:refs/heads/pl || fail "pp_plan_range_laundered_via_other_remote_blocks: setup: the throwaway push was refused"
+has "$CORE" refs/remotes/tmp/pl || fx_die "pl: no refs/remotes/tmp/pl (the row would not discriminate)"
+expect pp_plan_range_laundered_via_other_remote_blocks block \
+  "devfw pre-push: plan change in pushed range: only the lease holder" \
+  hk git -C "$CORE" push origin HEAD:refs/heads/p/l-x && ok pp_plan_range_laundered_via_other_remote_blocks
+git -C "$CORE" remote remove tmp; g -C "$CORE" checkout -q main || fx_die "CORE main (fix round 2)"
 tok "$FX_TOKEN"
 
 # ============ global config (last: it is seen by every repo). N has no remote of its own; a global

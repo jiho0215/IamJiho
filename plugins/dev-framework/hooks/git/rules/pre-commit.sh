@@ -64,7 +64,7 @@ _gk_pc_merge_filter() {
   while IFS= read -r p || [ -n "$p" ]; do
     p="${p%$'\r'}"
     [[ "$p" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || continue
-    rc=0; out=$(git diff --cached --name-only "$p" -- "$GK_PLAN_PATH/" 2>/dev/null) || rc=$?
+    rc=0; out=$(git diff --cached --no-renames --name-only "$p" -- "$GK_PLAN_PATH/" 2>/dev/null) || rc=$?
     [ "$rc" -eq 0 ] || return 0   # staged is untouched until the end: the full list is checked
     diff=()
     while IFS= read -r line; do [ -z "${line%$'\r'}" ] || diff["${line%$'\r'}"]=1; done <<<"$out"
@@ -86,7 +86,7 @@ gk_pre_commit() {
     raw=$(git config --get remote.origin.url 2>/dev/null) || raw=""
     slug=$(scope_slug "${raw//$'\r'/}")
     if [ "${slug,,}" = "$GK_PLAN_REPO" ]; then
-      rc=0; staged=$(git diff --cached --name-only -- "$GK_PLAN_PATH/" 2>/dev/null) || rc=$?
+      rc=0; staged=$(git diff --cached --no-renames --name-only -- "$GK_PLAN_PATH/" 2>/dev/null) || rc=$?
       [ "$rc" -eq 0 ] || gk_block "cannot list the staged changes under $GK_PLAN_PATH/ (git diff exit $rc)" "$GK_PLAN_REPO"
       [ -z "${staged//[$'\r\n']/}" ] || _gk_pc_merge_filter
       [ -z "${staged//[$'\r\n']/}" ] || gk_lease_check "" "$GK_PLAN_REPO" ""

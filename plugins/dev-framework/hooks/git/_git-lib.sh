@@ -423,10 +423,12 @@ _gk_cmd_scope_touches_remotes() {
 
 # _gk_t_evidence_fast <branch>: 0 only when the claim evidence for the local branch t/<n>-<slug> is PROVEN without a
 # fork: the name is a lowercase bin/claim name, and some remote of the valid chain-cache entry's managed list
-# (GK_CACHE_MREMOTES) has refs/remotes/<r>/<branch>, as a loose file holding an object id or as a line of packed-refs
-# (in the common dir: <git dir>/commondir is followed; GK_GITDIR from _gk_head_ref). 1 on any doubt (no valid entry,
-# no git dir, an odd remote or branch name, no such ref here, an unreadable file); the caller then runs the git path,
-# which decides and keeps every block message. A reftable repo never gets here: its HEAD is undecidable.
+# (GK_CACHE_MREMOTES) has refs/remotes/<r>/<branch>, as a loose file holding a non-null object id or as such a line
+# of packed-refs (in the common dir: <git dir>/commondir is followed; GK_GITDIR from _gk_head_ref). 1 on any doubt (no
+# valid entry, no git dir, an odd remote or branch name, no such ref here, an unreadable file, the null id); the
+# caller then runs the git path, which decides and keeps every block message. A reftable repo never gets here: its
+# HEAD is undecidable. Known divergence (deferred): whether that object EXISTS is not checked (it would need a fork);
+# git's show-ref refuses a dangling id, so a hand-written ref to a missing object passes here and not there.
 _gk_t_evidence_fast() {
   local b="$1" gd="${GK_GITDIR:-}" cd line r packed=""
   [ "${GK_CACHE_OK:-0}" = 1 ] && [ -n "$gd" ] || return 1
@@ -442,15 +444,18 @@ _gk_t_evidence_fast() {
     [[ "$r" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$ ]] || continue
     if [ -f "$cd/refs/remotes/$r/$b" ]; then
       line=""; IFS= read -r line < "$cd/refs/remotes/$r/$b" || true
-      [[ "${line%$'\r'}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && return 0
-      continue   # a loose file that is not an object id: git decides
+      line="${line%$'\r'}"
+      # an object id, and not the null one (git refuses a ref holding it; object existence is NOT checked here)
+      [[ "$line" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && [[ ! "$line" =~ ^0+$ ]] && return 0
+      continue   # a loose file that is not a usable object id: git decides
     fi
     if [ -z "$packed" ] && [ -f "$cd/packed-refs" ]; then
       IFS= read -r -d '' packed < "$cd/packed-refs" || true
       packed=$'\n'"${packed//$'\r'/}"$'\n'
     fi
-    # a packed line is `<object id> <ref>`; a peel line starts with `^` and a header with `#`
-    [[ "$packed" =~ $'\n'[0-9a-f]{40}([0-9a-f]{24})?" refs/remotes/$r/$b"$'\n' ]] && return 0
+    # a packed line is `<object id> <ref>`; a peel line starts with `^` and a header with `#`; the null id is refused
+    [[ "$packed" =~ $'\n'([0-9a-f]{40}([0-9a-f]{24})?)" refs/remotes/$r/$b"$'\n' ]] \
+      && [[ ! "${BASH_REMATCH[1]}" =~ ^0+$ ]] && return 0
   done
   return 1
 }
