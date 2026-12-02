@@ -245,3 +245,27 @@ test('fix3: a malformed cite entry refuses and is named; parseCites keeps its le
   const { parseCites } = require('../../../lib/ticket-body.js');
   assert.deepEqual([...parseCites(`Cites: P-0-4@abc, D-8@${'a'.repeat(12)}`)], [['D-8', 'a'.repeat(12)]]);
 });
+
+// Ruling 4: the gate never counts its own status. A failed `bin/merge` leaves devfw/merge-gate=success on a head that is
+// unchanged; reading that back as CI would let the next gate run pass on its own say-so.
+const OWN = { context: 'devfw/merge-gate', state: 'success', description: 'passed by bin/merge' };
+test('gate_ignores_own_status_after_failed_merge', () => {
+  const c = core();
+  const { exitCode, result } = go(c, routes({ prBody: body(c), runs: [], statuses: [OWN] }));
+  assert.equal(result.pass, false);
+  assert.equal(exitCode, 6);
+  assert.equal(result.checks.ci, false);
+  assert.ok(result.reasons.some((r) => /^ci:/.test(r)), JSON.stringify(result.reasons));
+});
+test('gate_real_ci_status_counts', () => {
+  const c = core();
+  const { result } = go(c, routes({ prBody: body(c), runs: [], statuses: [OWN, { context: 'ci/build', state: 'success' }] }));
+  assert.equal(result.checks.ci, true);
+  assert.deepEqual(result.reasons, []);
+});
+test('gate_real_failing_status_still_refuses_next_to_own', () => {
+  const c = core();
+  const { result } = go(c, routes({ prBody: body(c), runs: [], statuses: [OWN, { context: 'ci/build', state: 'failure' }] }));
+  assert.equal(result.checks.ci, false);
+  assert.ok(result.reasons.some((r) => /ci\/build/.test(r)), JSON.stringify(result.reasons));
+});

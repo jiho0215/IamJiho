@@ -40,7 +40,10 @@ function evidenceTests({ repoConfig, evidence }) {
 
 // (a) ci. runs: check-run objects; statuses: commit status objects.
 // Something must actually have PASSED: skipped/neutral runs alone prove nothing.
-function checkCi({ repoConfig, runs, statuses, evidence }) {
+// The gate never counts its own status: bin/merge records devfw/merge-gate before it merges, and a merge that then
+// failed with the head unchanged must not read back as CI on the next run.
+function checkCi({ repoConfig, runs, statuses: allStatuses, evidence }) {
+  const statuses = allStatuses.filter((s) => s.context !== 'devfw/merge-gate');
   if (runs.length + statuses.length === 0) {
     if (repoConfig.ci === 'required') return ['ci: no checks attached'];
     return evidenceTests({ repoConfig, evidence });

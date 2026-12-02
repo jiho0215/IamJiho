@@ -1,0 +1,15 @@
+#!/usr/bin/env node
+'use strict';
+const path = require('node:path');
+const { createGh } = require(path.join(__dirname, '..', 'lib', 'gh.js'));
+const { run } = require(path.join(__dirname, '..', 'lib', 'merge.js'));
+let out;
+try {
+  out = run({ argv: process.argv.slice(2), gh: createGh(), env: process.env });
+} catch (e) {
+  out = { exitCode: 1, result: { error: e.message }, reason: e.message };
+}
+for (const n of out.notes || []) process.stderr.write(`devfw merge: ${n}\n`);
+process.stdout.write(JSON.stringify(out.result) + '\n');
+if (out.exitCode !== 0) process.stderr.write(`devfw merge: ${out.reason}\n`);
+process.exitCode = out.exitCode;

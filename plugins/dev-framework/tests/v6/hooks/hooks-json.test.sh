@@ -181,9 +181,9 @@ done < <(git -C "$PLUGIN" ls-files -- hooks/git | tr -d '\r')
 
 # 6b. eol fence (controller ruling 5): every tracked file under the LF-only paths new in Plan 3b carries
 #    `attr/text eol=lf` and `i/lf` in the index, and a scratch `git clone -c core.autocrlf=true` of this repo checks
-#    them out without a CR (what a Windows machine with the system default gets). Tasks 8 and 9 add lib/ and
+#    them out without a CR (what a Windows machine with the system default gets). Task 8 added lib/; Task 9 adds
 #    hooks/tripwire/.
-EOL_PATHS=(hooks/git)
+EOL_PATHS=(hooks/git lib)
 EOLFILES=()
 while IFS= read -r line; do
   [ -n "$line" ] || continue

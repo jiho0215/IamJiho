@@ -109,3 +109,21 @@ test('loadConfig rejects bad ci and bad github; honours DEVFW_CONFIG', () => {
   assert.equal(c.plan.branch, 'main');
   assert.equal(c.ownerArea, 'owner');
 });
+
+test('cfg_merge_method_invalid / cfg_legacy_guards_invalid', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'acme-cfg-'));
+  const file = join(dir, 'orchestrator.json');
+  const plan = { repo: 'acme/core' };
+  const repo = (extra) => ({ 'acme-api': { github: 'acme/api', default: 'main', ci: 'required', ...extra } });
+  const load = (o) => { writeFileSync(file, JSON.stringify({ plan, ...o })); return loadConfig({ coreDir: dir, env: {} }); };
+  for (const m of ['fast', '', 'Squash', 7]) {
+    assert.throws(() => load({ repos: repo({ mergeMethod: m }) }), (e) => e instanceof ConfigError && /mergeMethod/.test(e.message), `mergeMethod ${m}`);
+  }
+  for (const m of ['merge', 'squash', 'rebase']) assert.equal(load({ repos: repo({ mergeMethod: m }) }).repos['acme-api'].mergeMethod, m);
+  assert.equal(load({ repos: repo({}) }).repos['acme-api'].mergeMethod, undefined);
+  for (const g of ['off', '', 'Block', true]) {
+    assert.throws(() => load({ repos: repo({}), hooks: { legacyGuards: g } }), (e) => e instanceof ConfigError && /legacyGuards/.test(e.message), `legacyGuards ${g}`);
+  }
+  for (const g of ['shadow', 'block']) assert.equal(load({ repos: repo({}), hooks: { legacyGuards: g } }).hooks.legacyGuards, g);
+  assert.equal(load({ repos: repo({}) }).hooks, undefined);
+});

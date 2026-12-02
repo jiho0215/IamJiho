@@ -69,9 +69,16 @@ function validate(config) {
     if (!nonEmpty(repo.default)) {
       throw new ConfigError(`repos.${name}.default must be a non-empty branch name, got ${JSON.stringify(repo.default)}`);
     }
+    if (repo.mergeMethod !== undefined && !['merge', 'squash', 'rebase'].includes(repo.mergeMethod)) {
+      throw new ConfigError(`repos.${name}.mergeMethod must be "merge", "squash" or "rebase", got ${JSON.stringify(repo.mergeMethod)}`);
+    }
     if (repo.ci === 'none' && (!Array.isArray(repo.tests) || repo.tests.length === 0 || !repo.tests.every(nonEmpty))) {
       throw new ConfigError(`repos.${name}.tests must be a non-empty array of test commands when ci is "none", got ${JSON.stringify(repo.tests)}`);
     }
+  }
+  const lg = config.hooks && config.hooks.legacyGuards;
+  if (lg !== undefined && !['shadow', 'block'].includes(lg)) {
+    throw new ConfigError(`hooks.legacyGuards must be "shadow" or "block", got ${JSON.stringify(lg)}`);
   }
 }
 
