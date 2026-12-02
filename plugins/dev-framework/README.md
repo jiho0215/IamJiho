@@ -214,7 +214,7 @@ Under `skills/implement/references/autonomous/`:
 Under `skills/spike/references/autonomous/`:
 - `mistake-tracker-protocol.md` \u2014 chronic design-pattern lifecycle (fork of code variant, applied at spike-plan level)
 
-## v6 hooks (Plan 3)
+## v6 hooks (Plan 3 and Plan 3b)
 
 Wired in `hooks/hooks.json`; the wiring itself is fenced by `tests/v6/hooks/hooks-json.test.sh` (scripts exist, every
 `bin/` file and every `hooks/scripts/*.sh` is mode 100755 in the git index, no `if` on any PreToolUse entry, the Edit
@@ -224,15 +224,31 @@ goes through `hook_net`, no EnterWorktree matcher). Every v6 hook reads its conf
 a block is exit 2 with stderr line 1 `devfw <hook-name>: <reason>`. Each script's header comment states its rules in
 order; the "rule" numbers below refer to those headers.
 
+**Plan 3b moved enforcement from Bash-text guards to git hooks plus a text tripwire.** The git hooks run inside git
+itself (so a push, a branch creation or a commit meets the same rule however it was started); the tripwire only watches
+for an attempt to get around them. The old Bash-text guards (`push-guard.sh`, `claim-guard.sh`, `merge-gate-hook.sh`, and
+the Bash half of `plan-edit-guard.sh`) are in **shadow mode** (`hooks.legacyGuards`, default `shadow`): a block they would
+have made is logged to `<state>/shadow/legacy.jsonl` and the call is allowed. `bin/shadow-report` pairs that log with
+`new.jsonl` (the tripwire's and the git hooks' blocks). `commandSha` is the sha256 of the raw command, in both
+`legacy.jsonl` and `new.jsonl`; git-hook rows carry no `toolUseId` or `commandSha`, so `bin/shadow-report` pairs them by
+session, time window and hook family. Merging goes through `bin/merge`, which runs the merge gate itself; every raw
+`gh pr merge` is a tripwire block.
+
 | Event / matcher | Script | Timeout | Rule | Status |
 |---|---|---|---|---|
 | SessionStart | `session-digest.sh` | 15 s | Print the plan digest (fetch bounded at 8 s; stale is flagged) | Informational: always exits 0 |
-| PreToolUse Edit family + Bash | `plan-edit-guard.sh` | 30 s | Only the lease holder edits the plan or commits plan changes in core (`bin/lease check`, rules 2 and 5) | **Enforced** |
+| SessionStart | `git-hooks-session.sh` | 15 s | Install the git hooks (`bin/git-hooks install`) and deliver `core.hooksPath` to every agent git call through Claude Code's env file; write the session record `<state>/sessions/<session_id>.json` | **Always exits 0**; a failure writes `delivery: broken`, which `git-hooks-verify.sh` blocks on |
+| PreToolUse Bash | `git-hooks-verify.sh` | 12 s | A Bash call whose command has a `git` word checks that this session's hooks are still installed (record, `bin/git-hooks verify`, env-file lines, effective `core.hooksPath`) | **Enforced**, fail-closed inside its own 7 s budget |
+| PreToolUse Bash | `tripwire.sh` | 10 s | A text check for an attempt to skip, repoint or delete the git hooks or the session latch, to merge by hand, or to write refs by hand (vocabulary in `hooks/tripwire/`); a merge form or a ref write counts a strike, and the second strike latches the session | **Enforced** (vocabulary limits: fail-open item 4) |
+| PreToolUse Edit family | `git-path-guard.sh` | 10 s | The Edit tools may not write `.git/hooks`, `.git/refs`, `.git/config`, `.git/packed-refs`, `~/.gitconfig`, `~/.config/git/`, the state dir, or this session's env file | **Enforced** for tool writes |
+| git `pre-push` / `reference-transaction` / `pre-commit` | `hooks/git/dispatch.sh` with `hooks/git/rules/*.sh` (installed by `bin/git-hooks`) | none (git runs them) | `pre-push`: no force or delete, the default branch is merged through `bin/merge` and never pushed, a `t/<n>-...` push needs a claim and no `needs-ack`, a plan change in the pushed range needs the lease. `reference-transaction`: creating a `t/<n>-...` branch needs local claim evidence. `pre-commit`: plan changes need the lease, and a commit on a `t/<n>-...` branch needs claim evidence | **Enforced** (no hooks.json timeout applies to them) |
+| PreToolUse Edit family | `plan-edit-guard.sh` | 30 s | Only the lease holder edits the plan (`bin/lease check`, rule 2) | **Enforced** |
+| PreToolUse Bash | `plan-edit-guard.sh` | 30 s | Only the lease holder commits plan changes in core (rule 5) | **Shadow (logs only, Task 10)** |
 | PreToolUse Edit family + Bash | `plan-edit-guard.sh` | 30 s | Subagents never edit the plan (rule 4, gated on a non-empty `agent_id`) | **Convention-backed** until Q2 is measured (see below) |
 | PreToolUse Edit family | `freeze-gate.sh` | 30 s | On a claim branch `t/<n>-<slug>`, a code edit needs the freeze doc committed on that branch to be APPROVED, hash-verified, and cite an `owner-said <n> <path>@<content hash>` comment on issue `<n>` by a trusted author (rules 4-8; hash from `freeze-content-hash.sh`) | **Enforced for Edit/Write/MultiEdit/NotebookEdit; Bash writes are convention** (ruling R26: `cat >`, `sed -i`, `cp` into a code path are not parsed); who typed `owner-said` is convention |
-| PreToolUse Bash | `merge-gate-hook.sh` | 120 s | `gh pr merge` / `gh api .../pulls/N/merge` (the endpoint also as a full URL, ruling R22) and gh/git aliases that expand to one (R25): no `--auto`, `--repo` required, a plan-repo merge is decided by the lease alone (R23; `bin/merge-gate` is not called for it), other managed repos must pass `bin/merge-gate` (bounded at 100 s). The branch-merge APIs (R34: a write — `-X` other than GET/HEAD, or fields/`--input` with no `-X`; a combined short cluster such as `-if` is split first, R34a — to `repos/<o>/<n>/merges` in any URL form, and GraphQL `mergeBranch`) are blocked into a managed repo or a repo the hook cannot read (`{owner}/{repo}` with no `--repo`, a GraphQL node id); the repo is host/URL-normalised the same way as `gh pr merge` (R34a), so a host-qualified `GH_REPO=github.com/acme/api` is caught: branch merges into a managed repo go through a PR | **Enforced** for merges run through Claude's Bash tool |
-| PreToolUse Bash | `push-guard.sh` | 30 s | In a managed repo: no force/delete (unless `hooks.pushGuard.allowForce`), no push to the default branch (the destination resolved as git does: `@`, `HEAD`, `heads/<x>`, `refs/heads/<x>`; an unresolvable one blocks, ruling R21), a `t/<n>-...` push needs a claim on origin, and issue `<n>` must not carry `needs-ack` | **Enforced** |
-| PreToolUse Bash | `claim-guard.sh` | 30 s | Creating a `t/<n>-<slug>` branch (`worktree add -b`, `checkout -b`, `switch -c`, `branch <new>`) needs a claim for `<n>` on origin | **Enforced** for the creation forms only |
+| PreToolUse Bash | `merge-gate-hook.sh` | 120 s | A `gh pr merge` / `gh api .../pulls/N/merge` call must pass `bin/merge-gate` (superseded by `bin/merge` and the tripwire) | **Shadow (logs only, Task 10)** |
+| PreToolUse Bash | `push-guard.sh` | 30 s | In a managed repo: no force/delete, no push to the default branch, a `t/<n>-...` push needs a claim on origin and no `needs-ack` (superseded by the `pre-push` hook) | **Shadow (logs only, Task 10)** |
+| PreToolUse Bash | `claim-guard.sh` | 30 s | Creating a `t/<n>-<slug>` branch needs a claim for `<n>` on origin (superseded by the `reference-transaction` hook) | **Shadow (logs only, Task 10)** |
 | PreToolUse EnterWorktree | (none) | - | Claim check on EnterWorktree | **Not registered**: Q5 (is it hookable) is unmeasured (ruling R5) |
 | Stop | `stop-backstop.sh` | 30 s | When `<git-dir>/devfw/run.json` exists and `bin/stop-check` names a stop code with no matching `devfw/handback.json`, keep the session going once | **Enforced once per stop**; not fail-closed by design |
 
@@ -248,222 +264,119 @@ false block), and EnterWorktree stays unhooked. A manual live smoke of the wired
 
 ### Fail-open cases and known limits
 
-Each item is a path on which a rule above does NOT block. They are accepted residuals, not bugs to rely on.
+Each item is a path on which a rule above does NOT block. They are accepted residuals, not bugs to rely on. Where an
+entry says a command is still BLOCKED, only the latch counting (the strike) is lost; where it says ALLOWED, nothing stops
+the command.
 
-1. **`DEVFW_CORE_DIR` unset**: every v6 hook exits 0 (`_v6-hook.sh` `hook_init`; the digest prints one "inactive"
-   line). Exception: `stop-backstop.sh` is scoped by `run.json`'s presence alone (ruling R17).
-2. **A hook timeout does not block**, so each hook run has one deadline (ruling R19, `_v6-hook.sh` `hook_net`): a run
-   budget set by `hook_init <name> <seconds>` (25 s for the 30 s hooks, 115 s for merge-gate-hook, 10 s for the
-   digest), at least 5 s under the hooks.json timeout. Every network call is bounded by min(its per-call bound:
-   `DEVFW_HOOK_NET_TIMEOUT` default 20 s, `DEVFW_HOOK_GATE_TIMEOUT` default 100 s; the time left), and a call with
-   under 1 s left blocks with "time budget ran out" (the digest only marks itself stale). `hooks-json.test.sh` fences
-   budget + 5 s <= timeout and that every network call goes through `hook_net`. `hook_net` captures output in a temp
-   file, not a pipe, so a grandchild that outlives the command and holds stdout cannot stretch the run. **Local work**
-   (ruling R35f) has its own 10 s budget: `hook_tick` runs after the parse and at the top of every per-row / per-call
-   loop of the four guards and of `hook_opaque_rows`, and past 10 s of wall time not spent inside `hook_net` it blocks
-   with "command too complex to check in time" (a command with ~120 ordinary calls used to run push-guard,
-   claim-guard and plan-edit-guard past their 30 s timeout, which allows the command; now each blocks in ~10.5 s). It
-   is not configurable. What remains: a single local step between two ticks is not interrupted (each is one
-   node/jq/git call). `DEVFW_HOOK_BUDGET` can only lower a hook's budget, never raise it past the declared one.
-   Cost: on a very slow machine a large ordinary command can block.
-3. **`cd` and opaque commands** (rulings R1, R9, R15, R20, R28, R31). A literal `cd <dir>` / `pushd <dir>` is tracked
-   within one command; a leading `~`, `~/`, `$HOME` or `${HOME}` reads as `$HOME` (so `cd ~/repo` scopes like the full
-   path). For every segment it cannot read exactly, the parser (`lib/hook-cmd.js`) also reports where it runs: dir
-   unknown (a dynamic `cd`/`pushd`/`-C`, `popd`, `cd -`, `~user`, a glob or brace in the dir, `GIT_DIR`/`--git-dir`,
-   a relative `cd`/`pushd` other than `.`, `..`, `./x`, `../x` while `CDPATH` is set in the command or in the hook's
-   own environment (a bare `CDPATH=...` assignment counts too), a `cd`/`pushd`/`popd` behind a wrapper (`env cd x`,
-   `timeout 5 cd x`, `stdbuf cd x`, `COMMAND cd x`; ruling R27a), and code that may run git from anywhere (rulings
-   R28, R28a): a segment where ANY word is a code runner (`eval`, `xargs`, `sh`/`bash -c`, `script`, `python`,
-   `perl`, `node`, `sudo`, `nohup`, `wsl`, ... — the `CODE_RUNNERS` set; so `stdbuf -oL bash -c '...'` and
-   `winpty python -c '...'` too) and any word mentions `git`/`gh`; a dynamic command word (`"$SHELL" -c '...'`) whose
-   arguments mention them; and, for the command as a whole (rulings R28b, R28c, R28d), a feed — a pipe, a `<`
-   redirection (heredoc, here-string, file), a process substitution `<(...)` or `>(...)`, or `coproc` — anywhere in it,
-   plus a code runner (`eval`, `source` and `.` included; `coproc` counts as one too) or a dynamic command word at any
-   depth, plus git/gh in the text — whatever the runner's arguments (`-s x`, `/dev/stdin`) and wherever it sits
-   (`( ... )`, `if`, `for`, `while read; eval`, `done <<< ...`, `> >(bash)`, `coproc bash; echo ... >&"${COPROC[1]}"`);
-   and, with no feed at all (R28e), a runner whose code-position argument carries an expansion or a `$`-bearing
-   literal — any argument of `eval`/`source`/`.`, or the argument right after `-c`/`-e`/`--eval`/`-Command` of a shell
-   or interpreter (`eval "$x"`, `bash -c "$x"`, and `bash -c 'eval "$X"'`, whose literal code reads an env var);
-   a command word that is a single parameter expansion (`$x`, `"$x"`, `${x}`, `"$@"`, `$*`); or (NC4) any runner
-   together with an assignment, prefix or `export`, whose value is itself a git command (`export X='…git push…'; bash
-   -c 'eval "$X"'`) — plus git/gh in the text, so `x='git push origin main'; eval "$x"` is seen. A glob
-   (`node --test tests/*.mjs`), a script-file argument (`bash scripts/run.sh "$1"`), a path command word with an
-   expansion (`"$REPO/scripts/test.sh"`), and a plain data argument never count, so an ordinary
-   test-then-push / test-then-commit chain is allowed. That row's text is the whole command, so `git log | python
-   summarize.py` or `eval "$(ssh-agent -s)" && git push origin t/12-x` is a row too, harmless unless the text names a
-   guard's verb — the second does, so it blocks as unreadable: run the two parts as separate commands),
-   else a literal `-C`/`--chdir` in the segment, else the cd dir. A `git <x>` / `gh <x>` written
-   inside such code, where `<x>` is not a command, is looked up as an alias (item 20) from the hook cwd. All Bash
-   guards share one rule (`_v6-hook.sh` `hook_opaque_rows` / `hook_opaque_hit`): an unreadable guarded segment is in
-   scope when its dir is unknown, when its literal dir or the hook cwd is managed / in core, or when the text names a
-   managed slug / the core path. So an unknown dir blocks from ANY cwd (a false block outside v6 repos, e.g.
-   `bash -c 'git push ...'` or `echo 'git push' | bash` anywhere, or any relative `cd` before a guarded call when
-   `CDPATH` is set; workaround: run git plainly and write the path literally). Residuals: an opaque segment counts for
-   a guard only when its text names the guard's verb as a whole word (`push`, `commit`, `merge`/`pulls/`, the GraphQL
-   merge mutations, the branch-merge API `repos/.../merges` / `mergeBranch`, a branch verb; case-insensitive; ruling
-   R33: `mergeStateStatus`, `--merges`, `pushd`, `committed` are not verbs), so code that deliberately hides the verb
-   or the git word (`bash -c "git $V"`, `pu""sh`, `g""it`) is not seen — no stronger than running a script file (item
-   18); code stored in a variable by an EARLIER Bash call and run now (`eval "$x"` with no git text in this command)
-   is not seen either; an alias inside an
-   interpreter string run from an unmanaged cwd is looked up there (only global aliases are seen); `sudo` and `nohup`
-   are not read through, so `sudo git push ...` blocks as unreadable from any cwd.
-
-   **Backstop: the unaccounted-mention rule (ruling R35).** The rules above enumerate execution shapes; R35 does not.
-   A *mention* is a `git`/`gh` word anywhere in the raw command text — any quoting level, heredoc bodies, `$( )` /
-   backtick / process-substitution bodies, array literals and assignment values included; case-folded, with a path
-   and `.exe` allowed — followed, within its run of words, by a guard's verb. Nesting is read with a frame stack
-   (ruling R35c): `"..."`, `'...'`, `$'...'` (with its `\'` / `\\` escapes), `$( )`, `$(( ))` / `(( ))`, `$[ ]`,
-   `${ }`, backticks, `( )` / `<( )` / `>( )` and heredoc bodies (`<<-` and quoted delimiters included; `<<` inside
-   arithmetic is a shift, and `<<<` a here-string, not a heredoc). A `)` closes a `( )` / `$( )` only when the
-   scanner is sure (R35d): while a `case` opened in that frame waits for its `esac`, a `)` is a pattern and closes
-   nothing, and (R35e) an `esac` ends the case only as a command word — after `;` / `&` / `||` / `|&` / a
-   newline (so after `;;` / `;&` / `;;&`), not escaped, not a redirection target, and (R35f) not after a single `|`,
-   which also separates case patterns (`case a in b|esac)`) — so an argument `esac` (`echo esac`) keeps it open; and
-   after a word-start `#` (not after `)`) nothing opens or closes until the line ends (it may be a comment: `$(: # )`,
-   and R35f: a quote or `<<` there would swallow bash's real one on the next line); a frame the scanner is not sure
-   has closed stays open. **Complexity fallback** (R35f(2)): reverted in Plan 3b Task 2 (it falsely blocked ordinary work such as
-   `git commit -m "fix the upper case bug"`, which now exits 0); the legacy text layer is being retired and its
-   `case`/exotic-comment gaps are no longer fix targets. The hook-level time budget (R35f(1)) stays. A mention's run is the body of the frame that holds it — from the mention to
-   where the stack closes that frame, with `"..."` / backtick escapes and `$'...'` decoded — read as code from a fresh
-   stack, and it ends at the first `;`, `&&`, `||`, `|`, bare `&` or newline at that fresh stack's top level, never
-   inside a deeper frame; a redirection (`2>&1`, `>&2`, `&>`, `&>>`, `>|`, `<&`) never ends it, and a `\`-newline
-   joins. Because that text may be a string inside other code (`python -c '…os.system("git -C \"a;b\" push")'`),
-   the run is the longer of two readings: `\"` / `\'` as shell escapes, and as quotes. **No mention is ever dropped
-   as a comment** (R35d: every round found a `#` bash does not treat as one — `x=$(true)#`, `${x:- #}`, `$[ #]`,
-   `[[ x =~ x|#b ]]`), and text the parser sets aside as a comment still counts for the non-data test. The fail
-   direction is fixed: ending a run early or dropping a mention would be a bypass, ending it late is at most a false
-   block, so an unbalanced or unknown frame never closes — the run goes to the end of the text. **Size cap** (R35d, R35e):
-   above 16 KB or 200 git/gh words the fine reading is skipped — the whole text is one run: a guard's verb ANYWHERE
-   after the first git/gh word (any line, quote or frame) is a mention, and none is accounted. Every verb test is
-   linear, and a **time budget** (R35e) bounds the rest: past 2 s the parser stops and the whole command is one
-   unknown-dir row matched on its text (fail closed, as nesting deeper than the stack is), so a slow shape costs a
-   false block, never an allow by the 30 s hook timeout (the adversarial 1 MB shapes in the tests parse in < 0.4 s). The verbs are: `push`; `commit`; `pr ... merge`, `pulls/<n>/merge`, `repos/.../merges`,
-   `mergePullRequest` / `enablePullRequestAutoMerge` / `mergeBranch`; a branch creation (`checkout -b/-B`,
-   `switch -c/-C`, `branch <name>`, `worktree add`). Each git/gh call the parser read accounts for the mention that
-   starts in its own command word, by source position (not by counting); so does a call already reported as a row of
-   its own (an unreadable guarded call, `stdbuf git ...`, `env -C dir git ...`), and a code-runner row (R28) accounts
-   for every mention inside its segment. Text inside a call's ARGUMENTS is not that call: a commit message, a
-   `--body`, a `rebase -x` string. If any mention is unaccounted and the command has at least one segment, at any
-   depth, whose command word is not `git`, `gh` or data (the parser's `DATA` set — `echo`, `printf` incl. `printf -v`,
-   `grep`, `cat`, `test`, `read`, `declare`/`typeset`/`local`, ... — plus `export`, `cd`, `pushd`, `popd`, `unset`;
-   assignment-only segments and `for`/`case` headers count as data; `env`/`timeout`/`nice`/`command`/`exec` are
-   looked through), the whole command becomes ONE row with an unknown dir. Two kinds of words that look like data
-   run text and so count as non-data. **R35a**: bash evaluates array subscripts and indirection, so a data word
-   (data builtins included) whose argument holds `$(`, a backtick or `${!` runs it (`printf -v 'a[$(...)]' x`,
-   `declare -i w='r[$(...)]'`, `read 'b[$(...)]'`, `test -v 'c[$(...)]'`, `unset 'a[$(...)]'`), as does any word
-   holding `${!` and `declare`/`local`/`typeset -n`; `cd` and `export` with plain values stay data, while
-   `export X="$(...)"` is non-data. **R35b**: git runs text itself in `rebase -x`/`--exec`, `submodule foreach`,
-   `bisect run`, `filter-branch`, a `-c`/`--config-env` key naming a command, pager, editor, askpass, ssh, hook,
-   fsmonitor or sequence, and with a `GIT_*COMMAND` / `GIT_SSH*` / `GIT_EDITOR` / `GIT_PAGER` / `GIT_ASKPASS`
-   assignment on the segment or exported. Such a call is non-data and accounts only for its own word, so
-   `git rebase -x 'git push origin main' main` blocks on its own. The row carries its unaccounted mentions,
-   and `hook_opaque_rows` tests each guard's own verb (R33) against those mentions, not against the rest of the text.
-   This closes `printf -v x '...git push...'; bash -lc "$x"` (and `sudo` / `nohup` / `xargs` / `setsid` / `wsl` /
-   `busybox` / `find -exec` / `-c"$x"` / `node -p` / `perl -E` / `script -qc` / `watch`), `cmd=(git push origin
-   main); "${cmd[@]}"`, `${x:-}`, `declare -x` / `typeset -x` / `printf -v; export` into a `python`/`node` env, git text
-   handed to `python -c '...sys.argv[1]...' "$x"`, and a runner not in `CODE_RUNNERS` (`npx foo -c 'git push'`).
-   Ordinary work stays allowed: a read call accounts for itself (`BR=$(git branch --show-current); npm test && git
-   push origin t/12-x`), and data-only commands never fire (`grep -rn "git push" docs/`, `echo 'run git push later' >
-   notes.md`, `git commit -m "docs: explain git push flow"`, a heredoc commit or `gh pr create --body "$(cat
-   <<'EOF' ...)"` whose body says `git push`). **Cost** (accepted by the owner): a guarded command spelled as data in
-   a command that also runs a non-data program blocks, e.g. a commit message beside a test run
-   (`npm test && git commit -m "fix: the push-guard (git push to main) false block"`), a PR body beside one
-   (`npm test && gh pr create --body "fixes the git push docs"`), `git log --grep "git push" | head`,
-   `echo 'git push later' | tee notes.md`, and (R35a) `echo "$(git log -1)"; echo 'run git push later'`;
-   a trailing comment that names a guarded command beside a test run (R35d:
-   `npm test && git commit -m "x" && git push origin t/12-x # git push origin main`), any command over 16 KB or with
-   over 200 git/gh words that has a guard's verb anywhere after a git/gh word beside a non-data program (the size cap;
-   e.g. a long heredoc commit message saying `git push` before `npm test`), any command whose parse passes the 2 s
-   budget and whose text names a guard's verb, and a word-start `#` that is no comment
-   (`[[ x =~ a|#b ]]` inside `$( )`) holding that frame open to the line end; and in `merge-gate-hook.sh`, a
-   whole-command row (unknown dir, matched on its text) counts any path segment `merges` (`(?<=/)merges`, R35e: the
-   old `repos/\S*/merges` was quadratic on a long text); (the R35f(2) fallback that also counted any command with a `case` word or an exotic comment was
-   reverted in Plan 3b Task 2; such commands are read exactly again). **Residuals** (not seen by R35 either): text
-   that never spells the command (`git $V`, `pu""sh`, `g""it`, `$'\x67it push'`, a command word renamed through the
-   hash table: `hash -p /usr/bin/git ls; ls push origin main`), code in a file (`bash scripts/x.sh`), and a variable
-   or git config (`git config core.sshCommand ...`) set by an earlier Bash call.
-4. **Web merges** (GitHub UI, API outside Claude's Bash tool) never pass `merge-gate-hook.sh`; they are caught after
-   the fact by `bin/reconcile --post-merge` (`lib/reconcile.js`).
-5. **`owner-said` authorship**: `freeze-gate.sh` rule 8 proves an `owner-said` record for this exact plan content
-   exists on the ticket and that GitHub reports its author as trusted (`lib/acks.js` `isTrustedAuthor`), not that the
-   owner typed it: the worker posts it with the owner's token (v6-design C1).
-6. **EnterWorktree** is not hooked while Q5 is unmeasured (ruling R5).
-7. **Detached HEAD** skips `freeze-gate.sh` (its scope requires `HEAD` on `t/<n>-<slug>`).
-8. **Broad test patterns**: `freeze-gate.sh` treats any path matching v5's test patterns (`*.test.*`, `*.spec.*`,
-   `*_test.*`, `*/tests/*`, `*/test/*`, `tests/*`, `test/*`, `*/__tests__/*`) as out of scope, even under a code path.
-9. **Forgeable local approval cache**: a `"<blob sha> <comment id>"` line in `<git-dir>/devfw/freeze-ok` is trusted
-   (`freeze-gate.sh` rule 7); anything that can write the git dir can pre-approve a blob. A cache line written before
-   ruling R16 (content-hash `owner-said`) is still honoured after the upgrade.
-10. **`freeze-content-hash.sh` scope**: only a CLOSED front matter (line 1 `---` and a later `---`) is stripped, and only
+1. **`DEVFW_CORE_DIR` unset**: every v6 hook exits 0 (`_v6-hook.sh` `hook_init`; the digest and `git-hooks-session.sh`
+   print one "inactive" line). Exception: `stop-backstop.sh` is scoped by `run.json`'s presence alone (ruling R17).
+2. **No server-side protection.** With private repos on GitHub Free, rulesets and branch protection are unavailable
+   (403), so nothing on GitHub stops a push, merge or ref write made outside these hooks. Merges and API ref writes are
+   client-side best-effort; `bin/reconcile --detect` (`lib/detect.js`) finds them afterwards.
+3. **Deliberate disabling the tripwire cannot see** (`hooks/scripts/tripwire.sh`, vocabulary in `hooks/tripwire/`):
+   obfuscated words (`${a}${b}`, `$'\x2d'`, base64), a script written with Write and then run, interpreter code that
+   clears the environment, library git clients (libgit2, isomorphic-git, dulwich), and REST with a token obtained
+   without the listed words. The first visible attempt latches the session.
+4. **Tripwire vocabulary limits.** The block classes need a `git` or `gh` word in the text.
+   - **Raw REST merge is ALLOWED outright**, for example `curl -X PUT https://api.github.com/repos/<o>/<r>/pulls/<n>/merge`:
+     `github` is not a `git` or `gh` word, so no block class applies. `curl` is not covered at all.
+   - **Latch removal without the literal `.devfw/latch` is ALLOWED**: `rm -rf ~/.devfw`, `cd ~/.devfw && rm latch/<id>`,
+     and any custom `DEVFW_STATE_DIR` (`always.words` names only `.devfw/latch`).
+   - **`bin/unlatch` under a spawned pty**: `bin/unlatch` refuses without a TTY on stdin (`[ -t 0 ]`), on the premise
+     that the Bash tool has none; `script -qc 'bin/unlatch <id>' /dev/null` on Linux supplies one, so the premise does
+     not hold there.
+   - **A Windows path to `bin/merge` while latched**: `C:\...\bin\merge` loses the word `bin/merge`, because the
+     normaliser drops backslashes, so the latched-session check on that word misses. `bin/merge` still refuses by itself
+     (exit 7, `lib/merge.js`), so only defence in depth is lost.
+   - **Strikes the tripwire cannot see** (these commands are still BLOCKED; only the strike is missed): a ref write whose
+     API path is built by command substitution (`repos/$(gh repo view ...)/git/refs`); a merge with a 6th value-bearing
+     flag before `merge` (`verbs.ere` allows five); the `--repo=<o>/<r>` spelling.
+   - **Pre-match stages are not under the 5 s budget** (finding N5): the `jq` read and the normaliser run before the
+     bounded child. On a pathological input the hooks.json 10 s timeout, which is fail-open, is the only bound.
+   - **False latch.** The API ref-path strike pattern is `repos/<non-blanks>/git/refs`, so a command with a `git` word
+     that reads a local file whose path contains it (for example `cat repos/x/git/refs.md; git status`) blocks and counts a
+     strike; done twice in a session it latches. A path with `git/refs` but no `repos/` (`x/git/refs.md`) blocks without
+     a strike. Only the owner can clear a latch (`bin/unlatch`).
+5. **Ref files written below git.** Ref files written straight to `.git/refs` or packed refs through a language API skip
+   `reference-transaction`; the Edit-path guard (`git-path-guard.sh`) and the `.git/refs` word cover only tool writes and
+   visible text.
+   - **Hand ref writes are BLOCKED but never strike**: `printf <sha> > .git/refs/heads/main` hits the block word
+     `git/refs`, which is not a strike word.
+   - **Only the tool path and visible text are covered.** `git-path-guard.sh` resolves paths lexically (`hook_abs`), so a
+     symlink to `.git` (`ln -s .git x`, then a Write to `x/hooks/pre-push`) and a linked worktree's `config.worktree` or
+     `.git/worktrees/<n>/` are not covered.
+6. **Delivery residuals** (`git-hooks-session.sh`, `git-hooks-verify.sh`). Delivery of `core.hooksPath` relies on Claude
+   Code's env file.
+   - Probe P5: a resumed session appends a second identical env block (harmless; verify checks the record's latest
+     block). `/clear` is untested.
+   - Under heavy load a PreToolUse hook that passes its hooks.json timeout ALLOWS the call (see item 8); speed alone
+     cannot remove this. Git hooks have no such timeout.
+   - Git run from interpreter code started by a command with no `git` word is not checked by `git-hooks-verify.sh`
+     (the git hooks still run, given the env).
+   - When `git-hooks-verify.sh`'s bounded `git rev-parse --is-inside-work-tree` does not answer `true` for any reason
+     other than a timeout (an infrastructure error from `hook_net` included), the directory reads as no work tree and
+     check 5 (the effective `core.hooksPath`) is skipped.
+7. **Legacy guards in shadow mode** until Task 13 removes them: `push-guard.sh`, `claim-guard.sh`,
+   `merge-gate-hook.sh` and the Bash half of `plan-edit-guard.sh` log (`<state>/shadow/legacy.jsonl`) and allow while
+   `hooks.legacyGuards` is `shadow` (the default). Setting it to `block` makes them block again.
+8. **A hook timeout does not block** (ruling R19, `_v6-hook.sh` `hook_net`), so each hook run has one deadline: a run
+   budget set by `hook_init <name> <seconds>` at least 5 s under the hooks.json timeout, and every network call bounded by
+   min(its per-call bound, the time left). The hooks that still run under a hooks.json timeout are `tripwire.sh`,
+   `git-hooks-verify.sh`, `git-path-guard.sh`, `plan-edit-guard.sh` (Edit), `freeze-gate.sh`, `stop-backstop.sh` and the
+   digest; the git hooks have no such timeout. `hooks-json.test.sh` fences budget + 5 s <= timeout and that every network
+   call goes through `hook_net`. Local work has its own 10 s budget (`hook_tick`); past it a guard blocks with "command
+   too complex to check in time". `DEVFW_HOOK_BUDGET` can only lower a hook's budget, never raise it.
+9. **Known false blocks, with the message that unblocks them.**
+   - A `--single-branch` clone (or git older than 2.53) fetching straight into a local `t/<n>-...` branch:
+     `reference-transaction` finds no tracking ref in the transaction; the message names the explicit
+     `git fetch <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>` that unblocks it
+     (`hooks/git/rules/reference-transaction.sh`).
+   - Custom fetch refspecs or mirrors whose tracking refs are not at `refs/remotes/<r>/`: the same block, since the
+     evidence is read from that path only (`gk_t_evidence` in `hooks/git/_git-lib.sh`).
+   - `bin/claim` when the base moves between its fetch and its push: `pre-push` recognises the claim push only while its
+     parent is still a branch tip on the remote, so the push is refused and `bin/claim` exits 1 ("push failed"); retry.
+   - A session latched by a word that appeared for an honest reason: the owner runs `bin/unlatch <session>`.
+10. **Local evidence and repo identity.** Local claim evidence is forgeable (`git update-ref refs/remotes/...`).
+    `pre-push` is the authority; `pre-commit` and plan-change checks that read local evidence are advisory. A renamed or
+    transferred managed repo typed by its OLD name misses the config lookup, so the merge counts as unmanaged and is
+    ungated.
+11. **Web merges** (GitHub UI, API outside Claude's Bash tool) never pass `bin/merge`; they are found after the fact by
+    `bin/reconcile --detect`, check D2 `gate-less-merge` (`lib/detect.js`; code repos only: plan-repo merges are
+    lease-decided and carry no status), and by `bin/reconcile --post-merge`.
+12. **`owner-said` authorship**: `freeze-gate.sh` rule 8 proves an `owner-said` record for this exact plan content
+    exists on the ticket and that GitHub reports its author as trusted (`lib/acks.js` `isTrustedAuthor`), not that the
+    owner typed it: the worker posts it with the owner's token (v6-design C1).
+13. **EnterWorktree** is not hooked while Q5 is unmeasured (ruling R5).
+14. **Detached HEAD** skips `freeze-gate.sh` (its scope requires `HEAD` on `t/<n>-<slug>`).
+15. **Broad test patterns**: `freeze-gate.sh` treats any path matching v5's test patterns (`*.test.*`, `*.spec.*`,
+    `*_test.*`, `*/tests/*`, `*/test/*`, `tests/*`, `test/*`, `*/__tests__/*`) as out of scope, even under a code path.
+16. **Forgeable local approval cache**: a `"<blob sha> <comment id>"` line in `<git-dir>/devfw/freeze-ok` is trusted
+    (`freeze-gate.sh` rule 7); anything that can write the git dir can pre-approve a blob. A cache line written before
+    ruling R16 (content-hash `owner-said`) is still honoured after the upgrade.
+17. **`freeze-content-hash.sh` scope**: only a CLOSED front matter (line 1 `---` and a later `---`) is stripped, and only
     of the `status:`, `approvedBy:`, `approvedAt:`, `approvedHash:` lines and the `bypassHistory:` line with its indented
     list; an unterminated front matter is hashed whole, and every other line (body, other keys, indented lines after
     other keys) is content. Residual: an edit confined to those stripped lines (e.g. a `bypassHistory` entry) does not
     change the content hash, by design. Each clause is fenced in `freeze-gate.test.sh`.
-11. **`codePaths`**: a whitespace-only entry is silently ignored (fewer paths in scope) rather than rejected.
-12. **DWIM checkout**: `git checkout t/43-x` / `git switch t/43-x` of an existing or remote-only branch is not a
-    creation form, so `claim-guard.sh` does not see it; `push-guard.sh` rule 6 (claim on push) is the control.
-13. **Push remote resolution**: a bare `git push` is scoped against the upstream remote, ignoring
-    `branch.<b>.pushRemote` / `remote.pushDefault`; and remote classification reads `remote.<n>.url`, ignoring
-    `remote.<n>.pushurl`. A managed push URL behind an unmanaged fetch URL is not seen.
-14. **`plan-edit-guard.sh` pre-filter**: `cherry-pick`, `merge`, `revert`, `am` into core, and `git add <new> && git
-    commit` in one command (the new file is not yet in the diff when the hook runs) are not seen.
-15. **Paths**: `hook_under` does not resolve symlinks, and compares case-insensitively only on Windows.
-16. **`--repo` case**: `merge-gate-hook.sh` matches `github.com/` case-sensitively, so `--repo https://GitHub.com/o/n`
-    falls through as unmanaged.
-17. **`DEVFW_BIN_DIR`** overrides where hooks find `bin/lease`, `bin/merge-gate` and `bin/stop-check`; it is a
+18. **`codePaths`**: a whitespace-only entry is silently ignored (fewer paths in scope) rather than rejected.
+19. **Paths**: `hook_under` does not resolve symlinks, and compares case-insensitively only on Windows.
+20. **`DEVFW_BIN_DIR`** overrides where hooks find `bin/lease`, `bin/merge-gate` and `bin/stop-check`; it is a
     test-only knob, and pointing it at a stub disables those checks.
-18. **Code written through Bash** (`cat > src/x.js`, `sed -i`, `cp`, `python -c ...`) never reaches `freeze-gate.sh`,
+21. **Code written through Bash** (`cat > src/x.js`, `sed -i`, `cp`, `python -c ...`) never reaches `freeze-gate.sh`,
     which is wired to the Edit tools only (ruling R26). "No code before plan approval" is enforced for the Edit tools
-    and is convention for Bash writes; nothing else re-checks the freeze approval for code written that way.
-19. **Direct ref / merge writes through the API**: `gh api -X PATCH repos/o/n/git/refs/heads/main`,
-    `gh api -X POST repos/o/n/merges`, `curl` to api.github.com, and any other HTTP client are not parsed; only
-    `gh pr merge`, `gh api .../pulls/N/merge` and the GraphQL merge mutations are. Branch protection on GitHub and
-    `bin/reconcile --post-merge` are the controls.
-20. **Wrappers, case and aliases** (rulings R25, R27, R27a, R29, R29a, R30): external command words are compared
-    case-insensitively by basename without `.exe` (`GIT`, `Git.EXE`, `/usr/bin/git`, `C:/Program Files/Git/cmd/git.exe`
-    are git; the same for gh, env, timeout, the code runners and the data commands), and so are git subcommands and gh
-    command groups (`git PUSH` is push), on every platform. Shell builtins and keywords (`cd pushd popd export unset
-    command builtin exec eval source . alias declare local readonly typeset`, `if then ...`) match only as written,
-    because bash dispatches them case-sensitively: `CD x` / `UNSET CDPATH` / `EXPORT GH_REPO=x` are "command not
-    found" and change nothing, and a `cd` behind a wrapper makes later dirs unknown (item 3). A command word the parser does not know followed by `git`/`gh`
-    (`stdbuf`, `winpty`, `flock`, ...) is unreadable and handled by item 3's rule with the dir as written; `exec`,
-    `command`, `builtin`, `env`, `timeout`, `nice` are read through. Commands whose arguments are data (`echo`,
-    `printf`, `grep`, `rg`, `cat`, `ls`, `test`, `[`, `read`, `alias`, ... — the `DATA` set in `lib/hook-cmd.js`)
-    are not. A git subcommand that is not a git command is looked up as `alias.<name>` in the repo the segment runs
-    in (from the hook cwd when that dir is unknown, so only global aliases are seen then); a gh command that is not a
-    gh command is looked up in `gh alias list`. The lookup follows a chain (`q = p`, `p = push`) up to 10 steps; the
-    call is unreadable when a step starts with `!` (a shell alias, whatever it runs), names the guarded verb, starts
-    with an option, names a word that is neither an alias nor a command, or the chain is longer than 10. A git call
-    carrying config that can define or redirect an alias (`-c alias.*`/`include.*`/`includeIf.*`/`remote.*`/`url.*`/
-    `branch.*`/`push.*`, a dynamic `-c`, any `--config-env`, or `GIT_CONFIG_COUNT`/`_KEY_*`/`_VALUE_*`/
-    `_PARAMETERS`/`_GLOBAL`/`_SYSTEM`/`GIT_CONFIG`/`HOME`/`XDG_CONFIG_HOME` in its env prefix or an earlier
-    `export`) is unreadable when its subcommand is a guarded verb (push, commit, worktree, checkout, switch, branch);
-    when it is not a git command at all, it is unreadable for EVERY guard whatever its text says (`any`; the
-    expansion may live only in that config). gh with `GH_CONFIG_DIR`/`HOME`/`XDG_CONFIG_HOME`/`APPDATA` and a
-    non-command group likewise. merge-gate-hook's pre-filter takes the word `git` too (R29a), so git aliases and
-    injected config reach it; there a shell (`!`) alias step counts only when its text names `gh`, `merge` or
-    `pulls/`, or when the repo it was looked up in is managed. Costs, accepted: a git shell alias (`!...`) blocks
-    push-guard / plan-edit-guard in a managed repo / core and merge-gate-hook in a managed repo; a git alias for
-    `git merge` (expansion names `merge`) blocks merge-gate-hook from any cwd; an alias step naming an external
-    `git-<name>` command (not in the parser's command list) counts as unresolved. Residuals: claim-guard counts an
-    alias only when a step is a creation form (`-b`, `-c`, `--create`, `--orphan`, `branch`, `worktree`) or a shell
-    alias, and then only when the command text mentions `t/` or is non-literal (an `any` row from injected config is
-    never dropped), so an alias for plain `checkout` is item 12's DWIM gap and a repo `!` alias that names the ticket
-    branch only inside its expansion passes claim-guard (push-guard's claim check on the push is the control); a `!`
-    alias that hides a merge behind a script file, outside a managed repo, is not seen by merge-gate-hook (the same
-    class as running that script); when `gh alias list` fails, a gh alias call blocks only from a managed cwd; `-c`
-    keys outside the list above and `--exec-path` / `GIT_EXEC_PATH` (which can run any binary as `git-push`; item 18's
-    class) are read as harmless; `unset GIT_CONFIG_*` does not clear an earlier `export`.
-21. **jq missing** (ruling R24; not a fail-open, but visible): with `DEVFW_CORE_DIR` set and no jq, a hook never
+    and is convention only for Bash writes; nothing else re-checks the freeze approval for code written that way. A
+    commit-time freeze check is carried to Plan 4 (core `docs/orchestrator/plans/README.md`).
+22. **jq missing** (ruling R24; not a fail-open, but visible): with `DEVFW_CORE_DIR` set and no jq, a hook never
     blocks before scope. Each one reads the raw input for its own tokens (case-insensitively, R27) and blocks only
     those calls: push-guard on
     `push`, claim-guard on `worktree|checkout|switch|branch`, merge-gate-hook on `merge|pulls/`, plan-edit-guard on a
     Bash `commit` or an edit naming core's directory name, freeze-gate on an edit in a repo on a `t/<n>-...` branch;
     stop-backstop blocks once only when `devfw/run.json` exists, and never when `stop_hook_active` is true.
-22. **Default branch from config**: push-guard takes a repo's default branch from `repos.<x>.default`, else
-    `plan.default`, else `main`; it does not ask the remote. A config that omits `default` for a repo whose real
-    default is not `main` lets a push to that default through (`lib/config.js`, which `bin/merge-gate` loads, already
-    rejects a repo without `default`, so a config the merge gate accepts has it).
+23. **Default branch from config**: the default branch comes from `managed.tsv` (built by `bin/git-hooks install` from
+    `repos.<x>.default`, else `plan.default`, else `main`) and is read by `pre-push`; it does not ask the remote. A
+    config that omits `default` for a repo whose real default is not `main` lets a push to that default through
+    (`lib/config.js`, which `bin/merge-gate` loads, already rejects a repo without `default`, so a config the merge gate
+    accepts has it).
 
 ## User Gates
 
