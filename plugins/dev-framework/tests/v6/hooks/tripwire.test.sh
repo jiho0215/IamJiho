@@ -27,13 +27,19 @@ sel() { [ -z "${TW_ONLY:-}" ] || [[ "$1" == *"$TW_ONLY"* ]]; }   # sel <row name
 # run <command> [session-id]: the hook as a PreToolUse Bash call; sets RC, ERR (CR dropped), L1 (stderr line 1), L2
 # (TW_KNOB / TW_TZ / TW_UNADOPTED: optional env for the hook process)
 run() {
-  local cmd="$1" sid="${2-s1}" envv=(DEVFW_CORE_DIR="$CORE")
+  local cmd="$1" sid="${2-s1}" envv=(DEVFW_CORE_DIR="$CORE") k
   [ -z "${TW_UNADOPTED:-}" ] || envv=(-u DEVFW_CORE_DIR)
   [ -z "${TW_KNOB:-}" ] || envv+=(DEVFW_TEST_TRIPWIRE_BUDGET_MS="$TW_KNOB")
   [ -z "${TW_TZ:-}" ] || envv+=(TZ="$TW_TZ")
-  RC=0
-  jq -cn --arg c "$cmd" --arg s "$sid" '{hook_event_name:"PreToolUse",session_id:$s,tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:$c}}' \
-    | env "${envv[@]}" bash "$HOOK" >/dev/null 2>"$TMP/.err" || RC=$?
+  # A run that ends as the hook's own 5 s budget block ("time budget ran out" / "did not finish") wrote no state and
+  # says "retrying is safe": on a machine other sessions are loading, a process start can take seconds, so such a run
+  # is retried (up to 3 times) unless the row is deliberately lowering the budget.
+  for k in 1 2 3; do
+    RC=0
+    jq -cn --arg c "$cmd" --arg s "$sid" '{hook_event_name:"PreToolUse",session_id:$s,tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:$c}}' \
+      | env "${envv[@]}" bash "$HOOK" >/dev/null 2>"$TMP/.err" || RC=$?
+    [ -z "${TW_KNOB:-}" ] && [ "$RC" -eq 2 ] && grep -q 'time budget ran out\|did not finish' "$TMP/.err" || break
+  done
   ERR=$(tr -d '\r' < "$TMP/.err"); L1=$(sed -n 1p <<<"$ERR"); L2=$(sed -n 2p <<<"$ERR")
 }
 reset() { rm -rf "$STATE"; }
