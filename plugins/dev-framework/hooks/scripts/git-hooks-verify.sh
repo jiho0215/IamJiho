@@ -37,12 +37,36 @@ if [[ "${DEVFW_TEST_VERIFY_BUDGET_MS:-}" =~ ^[0-9]+$ ]] && [ "$DEVFW_TEST_VERIFY
 fi
 HOOK_DEADLINE_MS=$(( HOOK_START_MS + VF_BUDGET_MS ))
 VF_SLOW="(the machine may be busy; nothing was changed, retrying is safe)"
-# _vf_allow: exit 0 only inside the budget.
+# _vf_allow: exit 0 only inside the budget. (Since fix round 2 every call before an allow is bounded, so this check
+# cannot fire in a run that reaches it; it stays as a guard should an unbounded step be added later.)
 _vf_allow() {
   _hook_now_ms
   [ $(( HOOK_NOW_MS - HOOK_START_MS )) -le "$VF_BUDGET_MS" ] \
     || hook_block "checking the git hooks took longer than $(( VF_BUDGET_MS / 1000 )).$(( VF_BUDGET_MS % 1000 / 100 )) s, so it is not allowed unchecked $VF_SLOW"
   exit 0
+}
+# _vf_bounded <out-var> <rc-var> <what> <cmd...> (fix rounds 1-2): every external call after the record read (the
+# install verify and check 5's two git calls) runs through hook_net, bounded by the run deadline moved VF_EARLY_MS
+# earlier: Windows `timeout` stops a child ~0.5-0.8 s late (measured), and work still follows each call. It needs
+# 1 s of that early deadline left to start (hook_net's own floor). Out of time -> "ran out of time before <what>";
+# stopped at the limit (rc 124) -> "<what> took too long (... N.N s into the B.B s budget)"; both block. Otherwise
+# <rc-var> gets the command's exit code.
+VF_EARLY_MS=1000
+_vf_secs() { printf '%d.%d' $(( $1 / 1000 )) $(( $1 % 1000 / 100 )); }
+_vf_bounded() {
+  local __vb_o="$1" __vb_r="$2" __vb_w="$3" __vb_rc=0
+  shift 3
+  _hook_now_ms
+  [ $(( HOOK_DEADLINE_MS - VF_EARLY_MS - HOOK_NOW_MS )) -ge 1000 ] \
+    || hook_block "ran out of time before $__vb_w $VF_SLOW"
+  HOOK_DEADLINE_MS=$(( HOOK_DEADLINE_MS - VF_EARLY_MS ))
+  hook_net "$__vb_o" null 60 "$@" || __vb_rc=$?
+  HOOK_DEADLINE_MS=$(( HOOK_DEADLINE_MS + VF_EARLY_MS ))
+  if [ "$__vb_rc" -eq 124 ]; then
+    _hook_now_ms
+    hook_block "$__vb_w took too long (stopped at the time limit, $(_vf_secs $(( HOOK_NOW_MS - HOOK_START_MS ))) s into the $(_vf_secs "$VF_BUDGET_MS") s check budget) $VF_SLOW"
+  fi
+  printf -v "$__vb_r" '%s' "$__vb_rc"
 }
 SID=$(hook_field .session_id)
 [[ "$SID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || SID=""
@@ -63,15 +87,7 @@ ENVLINES=("${F[@]:5}")
   || hook_block "the session record $REC is incomplete; start a new session"
 # 3.
 VRC=0
-# The verify call must END 1.5 s before the budget does: `timeout` on Windows stops a child ~0.5-0.8 s late (measured),
-# and checks 4-5 still follow. So hook_net runs against a deadline 1.5 s early, and needs 1.2 s of it left to start.
-_hook_now_ms
-[ $(( HOOK_DEADLINE_MS - 1500 - HOOK_NOW_MS )) -ge 1200 ] \
-  || hook_block "ran out of time before checking the git hook install $VF_SLOW"
-HOOK_DEADLINE_MS=$(( HOOK_DEADLINE_MS - 1500 ))
-hook_net VOUT null 60 "$PLUGIN/bin/git-hooks" verify --dir "$HDIR" || VRC=$?
-HOOK_DEADLINE_MS=$(( HOOK_DEADLINE_MS + 1500 ))
-[ "$VRC" -ne 124 ] || hook_block "checking the git hook install took too long (bin/git-hooks verify was stopped at the time limit) $VF_SLOW"
+_vf_bounded VOUT VRC "checking the git hook install" "$PLUGIN/bin/git-hooks" verify --dir "$HDIR"
 if [ "$VRC" -ne 0 ]; then
   VR=$(jq -r '.reason // empty' <<<"$VOUT" 2>/dev/null | tr -d '\r') || VR=""
   [ "$VR" != "config changed" ] || hook_block "orchestrator.json changed since session start; start a new session"
@@ -91,8 +107,9 @@ done
 # No `cwd` in the input (fix round 1, I-2): check the hook's own working directory instead (Claude Code starts hooks
 # in the session's project dir), rather than skipping check 5.
 if [ -n "$HOOK_CWD" ]; then CWD=$(devfw_path "$HOOK_CWD"); else CWD=$(devfw_path "$PWD"); fi
-WT=$(git -C "$CWD" rev-parse --is-inside-work-tree 2>/dev/null) || WT=""
-WT="${WT%$'\r'}"
+WRC=0
+_vf_bounded WT WRC "checking the effective core.hooksPath (git rev-parse)" git -C "$CWD" rev-parse --is-inside-work-tree
+WT="${WT%%[$'\r\n']*}"
 [ "$WT" = true ] || _vf_allow
 ASSIGN=()
 VF_ENVRE='^[[:space:]]*(export[[:space:]]+)?(GIT_CONFIG_[A-Za-z0-9_]*)=(.*)$'
@@ -102,8 +119,9 @@ while IFS= read -r line; do
   if [ "${#v}" -ge 2 ]; then case "$v" in \'*\'|\"*\") v="${v:1:${#v}-2}" ;; esac; fi
   ASSIGN+=("$k=$v")
 done <<<"$ENVTXT"
-EFF=$(env "${ASSIGN[@]}" git -C "$CWD" config --get core.hooksPath 2>/dev/null) || EFF=""
-EFF="${EFF%$'\r'}"
+ERC=0
+_vf_bounded EFF ERC "checking the effective core.hooksPath (git config)" env "${ASSIGN[@]}" git -C "$CWD" config --get core.hooksPath
+EFF="${EFF%%[$'\r\n']*}"
 if [ -z "$EFF" ] || ! [ "$EFF" -ef "$HDIR" ]; then
   hook_block "effective core.hooksPath is ${EFF:-(unset)}, expected $HDIR" \
     "(a GIT_CONFIG_PARAMETERS / git -c / GIT_CONFIG_* setting in this environment overrides the session's hook dir; remove it or start a new session)"

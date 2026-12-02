@@ -162,14 +162,18 @@ mv "$PLUGIN/bin/git-hooks" "$PLUGIN/bin/git-hooks.real"
 printf '%s\n' '#!/bin/bash' '[ "${1:-}" != verify ] || sleep "${SLOW_VERIFY_S:-0}"' \
   'exec "$(dirname "$0")/git-hooks.real" "$@"' > "$PLUGIN/bin/git-hooks"; chmod +x "$PLUGIN/bin/git-hooks"
 vfs sv1 "$W" "git status" SLOW_VERIFY_S=30
-ms=$VMS
-echo "  vf_verify_timeout_blocks: hook process took ${ms} ms"
-if want_block vf_verify_timeout_blocks "checking the git hook install took too long (bin/git-hooks verify was stopped at the time limit)"; then
-  # the hook PROCESS (startup included) ends inside its own 7 s budget, so the 10 s hooks.json timeout (which would
-  # ALLOW the call) never fires; this is what the 1.5 s early deadline on the verify call buys (measured ~5.7 s)
-  [[ "$VERR" == *"retrying is safe"* ]] && [ "$ms" -lt 7000 ] \
-    || fail "vf_verify_timeout_blocks: no 'retrying is safe', or the hook process did not end inside its own 7 s budget (${ms} ms): $VERR"
-fi
+# in_time <row>: the block names how far into the budget the call was stopped; that must be inside the 7.0 s budget
+# (the 1 s early deadline absorbs Windows `timeout` stopping a child ~0.5-0.8 s late), and the hook PROCESS (startup
+# included) must end before the 10 s hooks.json timeout, which would ALLOW the call.
+in_time() {
+  local at
+  at=$(sed -n 's/.*stopped at the time limit, \([0-9]*\.[0-9]\) s into the 7\.0 s check budget.*/\1/p' <<<"$VERR" | head -1)
+  echo "  $1: stopped ${at:-?} s into the budget; hook process ${VMS} ms"
+  [[ "$VERR" == *"retrying is safe"* ]] || { fail "$1: no 'retrying is safe': $VERR"; return; }
+  [ -n "$at" ] && [ "${at%.*}${at#*.}" -lt 70 ] || fail "$1: stopped at '${at:-?}' s, not inside the 7.0 s budget: $VERR"
+  [ "$VMS" -lt 10000 ] || fail "$1: hook process took ${VMS} ms, past the 10 s hooks.json timeout"
+}
+if want_block vf_verify_timeout_blocks "checking the git hook install took too long (stopped at the time limit,"; then in_time vf_verify_timeout_blocks; fi
 # the test knob only LOWERS the budget, and the library's DEVFW_HOOK_BUDGET cannot raise it: still stopped inside the 7 s production budget
 vfs sv1 "$W" "git status" SLOW_VERIFY_S=30 DEVFW_TEST_VERIFY_BUDGET_MS=999999 DEVFW_HOOK_BUDGET=99
 want_block vf_budget_cannot_be_raised "checking the git hook install took too long"
@@ -177,21 +181,24 @@ want_block vf_budget_cannot_be_raised "checking the git hook install took too lo
 vfs sv1 "$W" "git status" DEVFW_TEST_VERIFY_BUDGET_MS=1
 want_block vf_no_time_left_blocks "ran out of time before checking the git hook install (the machine may be busy; nothing was changed, retrying is safe)"
 mv -f "$PLUGIN/bin/git-hooks.real" "$PLUGIN/bin/git-hooks"
-# every check finishes, but late (a slow `git config` in check 5, which runs unbounded): blocked at the final allow
+# fix round 2: check 5's two git calls are bounded too. A fake git first on PATH hangs (30 s) on one of them: the call
+# is stopped and blocked inside the budget.
 mkdir -p "$TMP/slowgit"
-printf '%s\n' '#!/bin/bash' 'case "$*" in *"config --get core.hooksPath"*) sleep "${SLOW_GIT_S:-0}" ;; esac' \
-  "exec '$(command -v git)' \"\$@\"" > "$TMP/slowgit/git"; chmod +x "$TMP/slowgit/git"
-vfs sv1 "$W" "git status" "PATH=$TMP/slowgit:$PATH" SLOW_GIT_S=9
-want_block vf_late_finish_blocks "checking the git hooks took longer than 7.0 s, so it is not allowed unchecked"
+slowgit() {  # slowgit <pattern>: the fake git sleeps $SLOW_GIT_S when its arguments match <pattern>
+  printf '%s\n' '#!/bin/bash' "case \"\$*\" in *\"$1\"*) sleep \"\${SLOW_GIT_S:-0}\" ;; esac" \
+    "exec '$(command -v git)' \"\$@\"" > "$TMP/slowgit/git"; chmod +x "$TMP/slowgit/git"
+}
+slowgit "config --get core.hooksPath"
+vfs sv1 "$W" "git status" "PATH=$TMP/slowgit:$PATH" SLOW_GIT_S=30
+if want_block vf_check5_config_hang_blocks "checking the effective core.hooksPath (git config) took too long (stopped at the time limit,"; then
+  in_time vf_check5_config_hang_blocks; fi
 # the same fake git, not slow: allowed (the wrapper is not what blocks)
 vfs sv1 "$W" "git status" "PATH=$TMP/slowgit:$PATH" SLOW_GIT_S=0
 want_allow vf_fast_finish_allows
-# the not-a-work-tree allow exit is budgeted too: a slow `rev-parse` there (cwd outside any repo) blocks at that
-# exit's own elapsed check
-printf '%s\n' '#!/bin/bash' 'case "$*" in *"rev-parse --is-inside-work-tree"*) sleep "${SLOW_GIT_S:-0}" ;; esac' \
-  "exec '$(command -v git)' \"\$@\"" > "$TMP/slowgit/git"
-vfs sv1 "$NR" "git status" "PATH=$TMP/slowgit:$PATH" SLOW_GIT_S=9
-want_block vf_late_outside_worktree_blocks "checking the git hooks took longer than 7.0 s"
+slowgit "rev-parse --is-inside-work-tree"
+vfs sv1 "$NR" "git status" "PATH=$TMP/slowgit:$PATH" SLOW_GIT_S=30
+if want_block vf_check5_revparse_hang_blocks "checking the effective core.hooksPath (git rev-parse) took too long (stopped at the time limit,"; then
+  in_time vf_check5_revparse_hang_blocks; fi
 
 [ -z "${VF_ONLY:-}" ] || { echo "PARTIAL: VF_ONLY=$VF_ONLY skipped the earlier rows ($fails failure(s)); not a full run"; exit 3; }
 fx_done
