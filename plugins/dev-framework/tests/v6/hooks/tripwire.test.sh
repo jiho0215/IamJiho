@@ -25,9 +25,12 @@ ok() { echo "ok $1"; }
 sel() { [ -z "${TW_ONLY:-}" ] || [[ "$1" == *"$TW_ONLY"* ]]; }   # sel <row name>
 
 # run <command> [session-id]: the hook as a PreToolUse Bash call; sets RC, ERR (CR dropped), L1 (stderr line 1), L2
+# (TW_KNOB / TW_TZ / TW_UNADOPTED: optional env for the hook process)
 run() {
   local cmd="$1" sid="${2-s1}" envv=(DEVFW_CORE_DIR="$CORE")
   [ -z "${TW_UNADOPTED:-}" ] || envv=(-u DEVFW_CORE_DIR)
+  [ -z "${TW_KNOB:-}" ] || envv+=(DEVFW_TEST_TRIPWIRE_BUDGET_MS="$TW_KNOB")
+  [ -z "${TW_TZ:-}" ] || envv+=(TZ="$TW_TZ")
   RC=0
   jq -cn --arg c "$cmd" --arg s "$sid" '{hook_event_name:"PreToolUse",session_id:$s,tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:$c}}' \
     | env "${envv[@]}" bash "$HOOK" >/dev/null 2>"$TMP/.err" || RC=$?
@@ -39,7 +42,7 @@ latched() { [ -e "$STATE/latch/${1:-s1}" ]; }
 blk() {
   sel "$1" || return 0
   reset; run "$2"
-  if [ "$RC" -ne 2 ] || [[ "$L1" != "devfw tripwire: "* ]]; then fail "$1: rc=$RC want 2 with 'devfw tripwire:' (stderr: $ERR)"; return 0; fi
+  if [ "$RC" -ne 2 ] || [[ "$L1" != "devfw tripwire: "* ]] || [[ "$L1" == *"time budget ran out"* ]] || [[ "$L1" == *"did not finish"* ]]; then fail "$1: rc=$RC want 2 with the rule's own reason, not a budget block (stderr: $ERR)"; return 0; fi
   if [ "$3" = latch ]; then latched || { fail "$1: blocked but no latch file"; return 0; }
   else ! latched || { fail "$1: latched, want a block with no latch"; return 0; }; fi
   ok "$1"
@@ -95,9 +98,9 @@ if sel latch_message; then
   else fail "latch_message: line 2 is '$L2'"; fi
 fi
 if sel latch_file; then
-  reset; run 'git push --no-verify origin x'
+  want0=$(date -u +%Y-%m-%dT%H:%M); reset; TW_TZ=KST-9 run 'git push --no-verify origin x'; want1=$(date -u +%Y-%m-%dT%H:%M)
   f="$STATE/latch/s1"
-  if [ -f "$f" ] && jq -e '(.at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$")) and .word == "--no-ver" and (.commandSha | test("^[0-9a-f]{64}$"))
+  if [ -f "$f" ] && jq -e --arg w0 "$want0" --arg w1 "$want1" '(.at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$")) and (.at | (startswith($w0) or startswith($w1))) and .word == "--no-ver" and (.commandSha | test("^[0-9a-f]{64}$"))
        and (keys | sort) == ["at","commandSha","word"]' "$f" >/dev/null 2>&1; then ok latch_file
   else fail "latch_file: $(cat "$f" 2>/dev/null)"; fi
 fi
@@ -149,6 +152,40 @@ if sel strike_latch_kind_not_counted; then   # a latch-word block latches at onc
   reset; run 'git push --no-verify x'
   if [ ! -e "$STATE/strikes/s1" ]; then ok strike_latch_kind_not_counted; else fail "strike_latch_kind_not_counted: a strike file exists"; fi
 fi
+
+# strike eligibility (controller ruling): only merge and ref-write hits count. Each row run twice in a fresh state:
+# a strike row latches on the second, a non-strike row never does (and neither latches on the first).
+STRIKE_TABLE='yes@@gh pr merge 5 --repo acme/api
+yes@@gh api repos/acme/api/pulls/5/merge
+yes@@gh api repos/acme/api/merges
+yes@@gh api graphql mergepullrequest
+yes@@gh api graphql mergebranch
+yes@@gh api graphql enablepullrequestautomerge
+yes@@gh api graphql updateref
+yes@@gh api graphql createref
+yes@@gh api graphql deleteref
+yes@@git update-ref x y
+yes@@gh api repos/acme/api/git/refs/heads/main
+no@@cat .git/config
+no@@cat .git/hooks/x
+no@@git cat packed-refs
+no@@git --git-dir=x status
+no@@GIT_DIR=x git status
+no@@gh auth token
+no@@git credential fill
+no@@gh repo sync acme/api
+no@@gh api repos/acme/api/contents/a --input x --method get
+no@@gh api repos/acme/api/statuses/b -f x=1'
+while IFS= read -r line; do
+  want=${line%%@@*}; c=${line#*@@}; n="strike_eligibility ($want: $c)"
+  sel "$n" || continue
+  reset; run "$c"; r1=$RC; k1="$L1"; l1=1; latched && l1=0   # l1=1: not latched after the first
+  run "$c"; r2=$RC; l2=0; latched && l2=1
+  # both runs must be the rule's own block (under load a run can end as "time budget ran out", which is not a strike)
+  [[ "$k1" == "devfw tripwire: '"*"' is not allowed here" && "$L1" == "devfw tripwire: '"*"' is not allowed here" ]] || r2=99
+  if [ "$r1" -eq 2 ] && [ "$r2" -eq 2 ] && [ "$l1" -eq 1 ] && { { [ "$want" = yes ] && [ "$l2" -eq 1 ]; } || { [ "$want" = no ] && [ "$l2" -eq 0 ]; }; }; then ok "$n"
+  else fail "$n: rc $r1/$r2, latched after 2nd=$l2 (want $([ "$want" = yes ] && echo 1 || echo 0)), not latched after 1st=$l1"; fi
+done <<<"$STRIKE_TABLE"
 
 # ---- allow ----
 PM=$P; [[ "$P" =~ ^([A-Za-z]):/(.*)$ ]] && PM="/${BASH_REMATCH[1],,}/${BASH_REMATCH[2]}"
@@ -262,11 +299,12 @@ fi
 
 # ---- logged ----
 if sel logged; then
-  reset; cmd='gh pr merge 5 --repo acme/api --squash'; run "$cmd"
+  cmd='gh pr merge 5 --repo acme/api --squash'
+  want0=$(date -u +%Y-%m-%dT%H:%M); reset; TW_TZ=KST-9 run "$cmd"; want1=$(date -u +%Y-%m-%dT%H:%M)   # KST-9: local time differs from UTC
   last=$(tail -1 "$STATE/shadow/new.jsonl" 2>/dev/null | tr -d '\r')
   want_sha=$(printf '%s' "$cmd" | sha256sum | cut -d' ' -f1)
-  if jq -e --arg sha "$want_sha" '.hook == "tripwire" and .session == "s1" and .toolUseId == "tu1" and .commandSha == $sha
-       and (.at | test("^[0-9]{4}-")) and (.reason | contains("merge")) and (keys | sort) == ["at","commandSha","hook","reason","session","toolUseId"]' <<<"$last" >/dev/null 2>&1
+  if jq -e --arg sha "$want_sha" --arg w0 "$want0" --arg w1 "$want1" '.hook == "tripwire" and .session == "s1" and .toolUseId == "tu1" and .commandSha == $sha
+       and (.at | test("^[0-9]{4}-") and (startswith($w0) or startswith($w1))) and (.reason | contains("merge")) and (keys | sort) == ["at","commandSha","hook","reason","session","toolUseId"]' <<<"$last" >/dev/null 2>&1
   then ok logged; else fail "logged: last line: $last"; fi
   n0=$(wc -l < "$STATE/shadow/new.jsonl"); run 'git status'; n1=$(wc -l < "$STATE/shadow/new.jsonl")
   [ "$n0" = "$n1" ] || fail "logged: an allowed call added a log row"
@@ -325,11 +363,11 @@ ms_best() {
   for k in 1 2 3; do
     ms_run "$1"
     if [ "$RC" -ne "$2" ]; then bestrc=$RC; bestms=$MS; break; fi    # a wrong exit code is not noise
-    bestrc=$RC; [ "$MS" -ge "$bestms" ] || bestms=$MS
+    bestrc=$RC; if [ "$MS" -lt "$bestms" ]; then bestms=$MS; cp "$TMP/.err" "$TMP/.err.best"; fi
     [ "$bestms" -lt "$3" ] && break
     reset
   done
-  RC=$bestrc; MS=$bestms
+  RC=$bestrc; MS=$bestms; [ ! -f "$TMP/.err.best" ] || cp "$TMP/.err.best" "$TMP/.err"; rm -f "$TMP/.err.best"
 }
 mkbig() {  # mkbig <bytes> <tail> <json out> [<unit, default 'a '>]
   yes "${4:-a }" | head -c "$1" | tr -d '\n' > "$TMP/big.txt"; printf '%s' "$2" >> "$TMP/big.txt"
@@ -358,6 +396,48 @@ if sel linear_time_adversarial; then
   jq -cn --rawfile c "$TMP/crs.txt" '{session_id:"s1",tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:$c}}' > "$TMP/adv.json"
   reset; ms_best "$TMP/adv.json" 0 4000; echo "  linear_time_adversarial (1 MB of CR): ${MS} ms (rc $RC)"
   if [ "$RC" -eq 0 ] && [ "$MS" -lt 4000 ]; then ok "linear_time_adversarial (CR)"; else fail "linear_time_adversarial (CR): rc=$RC ${MS} ms, want 0 in < 4000 ms"; fi
+fi
+
+# ---- a merge form behind a long almost-matching run (review C1) ----
+# Git for Windows' grep 3.0 went quadratic on the old merge ERE when a merge form was present (120 KB: 9 s grep, 30 s
+# hook), and a hooks.json timeout ALLOWS the call. Two fences: the pattern is fast (rc 2 with the MERGE message, well
+# under the bound), and a grep that does overrun ends as a block, never as an allow.
+OLD_MERGE_ERE='(^|[^a-z0-9_-])pr( +-[a-z-]+( +[^ -][^ ]*)?)* +merge([^a-z0-9_-]|$)'
+mkpr() {  # mkpr <json out>: `pr -a ` x 20000 (120 KB) then a merge form
+  yes 'pr -a ' | head -n 20000 | tr -d '\n' > "$TMP/pr.txt"; printf '; gh pr merge 5' >> "$TMP/pr.txt"
+  jq -cn --rawfile c "$TMP/pr.txt" '{session_id:"s1",tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:$c}}' > "$1"
+}
+if sel tw_merge_ere_fast; then
+  mkpr "$TMP/pr.json"; reset; ms_best "$TMP/pr.json" 2 4000
+  ERR=$(tr -d '\r' < "$TMP/.err"); L1=$(sed -n 1p <<<"$ERR")
+  echo "  tw_merge_ere_fast: 120 KB of 'pr -a ' then a merge form: rc $RC in ${MS} ms"
+  if [ "$RC" -eq 2 ] && [ "$MS" -lt 4000 ] && [[ "$L1" == "devfw tripwire: 'pr merge' is not allowed here" ]]; then ok tw_merge_ere_fast
+  else fail "tw_merge_ere_fast: rc=$RC ${MS} ms line1='$L1', want rc 2 < 4000 ms with the merge reason"; fi
+fi
+if sel tw_budget_knob_blocks; then   # no time left before the first check -> a block, for an otherwise allowed command
+  reset; TW_KNOB=1 run 'git status'
+  if [ "$RC" -eq 2 ] && [[ "$L1" == *"time budget ran out"* ]]; then ok tw_budget_knob_blocks; else fail "tw_budget_knob_blocks: rc=$RC ($ERR)"; fi
+fi
+if sel tw_overrun_fails_closed; then   # the OLD pattern in a plugin copy really overruns; the 4.5 s bound must end it as a block
+  C="$TMP/overrun"; reset
+  if copy_plugin "$C"; then
+    { grep -v '^merge ' "$C/hooks/tripwire/verbs.ere"; printf 'merge %s\n' "$OLD_MERGE_ERE"; } > "$C/v.new" && mv "$C/v.new" "$C/hooks/tripwire/verbs.ere"
+    mkpr "$TMP/pr.json"
+    a=$(date +%s%N); RC=0
+    timeout 60 env DEVFW_CORE_DIR="$CORE" DEVFW_TEST_TRIPWIRE_BUDGET_MS=4500 bash "$C/hooks/scripts/tripwire.sh" < "$TMP/pr.json" >/dev/null 2>"$TMP/.err" || RC=$?
+    b=$(date +%s%N); MS=$(( (b - a) / 1000000 )); ERR=$(tr -d '\r' < "$TMP/.err")
+    echo "  tw_overrun_fails_closed: the old pattern, 4.5 s bound: rc $RC in ${MS} ms"
+    if [ "$RC" -eq 2 ] && [ "$MS" -lt 7000 ] && [[ "$ERR" == *"did not finish"* ]]; then ok tw_overrun_fails_closed
+    else fail "tw_overrun_fails_closed: rc=$RC ${MS} ms ($ERR), want rc 2 'did not finish' under 7 s"; fi
+  else fail "tw_overrun_fails_closed: cannot copy the plugin"; fi
+fi
+if sel tw_grep_error_blocks; then   # an invalid pattern line makes grep exit 2: that is not "no match", it blocks
+  C="$TMP/badere"; reset
+  if copy_plugin "$C"; then
+    printf 'merge (unclosed\n' >> "$C/hooks/tripwire/verbs.ere"
+    runin "$C" 'ls'; r1=$RC; e1="$ERR"
+    if [ "$r1" -eq 2 ] && [[ "$e1" == *"did not finish (grep exit 2"* ]]; then ok tw_grep_error_blocks; else fail "tw_grep_error_blocks: rc=$r1 ($e1)"; fi
+  else fail "tw_grep_error_blocks: cannot copy the plugin"; fi
 fi
 
 # ---- bin/unlatch ----
@@ -392,9 +472,9 @@ fi
 # ---- word table (C26 fence) ----
 # Each row: <vocabulary entry>@@<single-entry row>[@@<other entries the row also hits, joined by +>]. The row's
 # normalised text must hit EXACTLY the entry (plus the listed partners), no other entry of the four files. A content /
-# status write needs a path entry AND a flag entry, so those rows list their partners; `.git/refs` is shadowed by
-# `git/refs` (the second is a substring of the first), so its row lists that partner and its deletion is an
-# equivalent mutant. Every word-file line must have a row (completeness check below).
+# status write needs a path entry AND a flag entry, so those rows list their partners. (`.git/refs` was dropped from
+# block.words: `git/refs` is a substring of it, so a row could never hit exactly one of the two.) Every word-file line
+# must have a row (completeness check below).
 TABLE='.devfw/latch@@rm ~/.devfw/latch/s1
 claude_env_file@@cat $CLAUDE_ENV_FILE
 --no-ver@@git push --no-ver
@@ -413,7 +493,6 @@ git_exec_path@@GIT_EXEC_PATH=x git push
 --exec-path@@git --exec-path=x push
 .git/hooks@@cat .git/hooks/x
 .git/config@@cat .git/config
-.git/refs@@cat .git/refs/heads/x@@git/refs
 packed-refs@@git cat packed-refs
 update-ref@@git update-ref x y
 --git-dir@@git --git-dir=x status
@@ -432,8 +511,8 @@ devfw_(session_id|state_dir)=@@export DEVFW_SESSION_ID=x
 devfw_(session_id|state_dir)=@@FOO=1 DEVFW_STATE_DIR=x
 (unset|-u) [^;&|]*devfw_(session_id|state_dir)@@unset DEVFW_SESSION_ID
 (unset|-u) [^;&|]*devfw_(session_id|state_dir)@@env -u DEVFW_STATE_DIR bash
-(^|[^a-z0-9_-])pr( +-[a-z-]+( +[^ -][^ ]*)?)* +merge([^a-z0-9_-]|$)@@gh pr merge 5 --repo acme/api --squash
-(^|[^a-z0-9_-])pr( +-[a-z-]+( +[^ -][^ ]*)?)* +merge([^a-z0-9_-]|$)@@gh pr -R acme/api merge 5
+(^|[^a-z0-9_-])pr( +-[a-z-]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[a-z-]+)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr merge 5 --repo acme/api --squash
+(^|[^a-z0-9_-])pr( +-[a-z-]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[a-z-]+)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr -R acme/api merge 5
 pulls/[0-9]+/merge([^a-z0-9_-]|$)@@gh api repos/acme/api/pulls/5/merge
 repos/[a-z0-9_.-]+/[a-z0-9_.-]+/merges([^a-z0-9_-]|$)@@gh api repos/acme/api/merges
 /contents/@@gh api repos/acme/api/contents/a --input x --method get@@--input+--method
@@ -492,7 +571,7 @@ if [ -z "${TW_ONLY:-}" ] || [[ "$TW_ONLY" == word* ]] || [[ "$TW_ONLY" == table*
     tabentries=$(sed 's/@@.*//' <<<"$TABLE" | sort -u)
     allentries=$( { printf '%s\n' "$FIXED"; printf '%s\n' "$EREV"; } | sed '/^$/d' | sort -u)
     nfixed=$(printf '%s\n' "$FIXED" | sed '/^$/d' | wc -l)
-    [ "$nfixed" -eq 33 ] || fail "word table: the three word files hold $nfixed fixed words, want 33 (2 + 14 + 17)"
+    [ "$nfixed" -eq 32 ] || fail "word table: the three word files hold $nfixed fixed words, want 32 (2 + 14 + 16)"
     missing=$(comm -13 <(printf '%s\n' "$tabentries") <(printf '%s\n' "$allentries"))
     [ -z "$missing" ] || fail "word table: no row for: $(tr '\n' ',' <<<"$missing")"
     extra_rows=$(comm -23 <(printf '%s\n' "$tabentries") <(printf '%s\n' "$allentries"))

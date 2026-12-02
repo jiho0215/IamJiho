@@ -1,6 +1,6 @@
 always devfw_(session_id|state_dir)=
 always (unset|-u) [^;&|]*devfw_(session_id|state_dir)
-merge (^|[^a-z0-9_-])pr( +-[a-z-]+( +[^ -][^ ]*)?)* +merge([^a-z0-9_-]|$)
+merge (^|[^a-z0-9_-])pr( +-[a-z-]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[a-z-]+)*){0,5} +merge([^a-z0-9_-]|$)
 merge pulls/[0-9]+/merge([^a-z0-9_-]|$)
 merge repos/[a-z0-9_.-]+/[a-z0-9_.-]+/merges([^a-z0-9_-]|$)
 cspath /contents/

@@ -30,7 +30,7 @@ run() {
   RC=0
   jq -cn --arg t "$tool" --arg k "$key" --arg p "$path" --arg s "$sid" --arg c "$cwd" \
     '{hook_event_name:"PreToolUse",session_id:$s,cwd:$c,tool_name:$t,tool_input:({($k):$p, content:"x"})}' \
-    | env ${GP_UNADOPTED:-DEVFW_CORE_DIR="$CORE"} bash "$HOOK" >/dev/null 2>"$TMP/.err" || RC=$?
+    | env ${GP_UNADOPTED:-DEVFW_CORE_DIR="$CORE"} ${GP_OS:+DEVFW_TEST_OSTYPE=$GP_OS} bash "$HOOK" >/dev/null 2>"$TMP/.err" || RC=$?
   ERR=$(tr -d '\r' < "$TMP/.err")
 }
 blk() {  # blk <name> <path> [tool] [key] [session] [cwd]
@@ -50,11 +50,21 @@ blk gp_git_config "$WM/.git/config"
 blk gp_hooks_dir "$WM/.git/hooks/pre-push"
 blk gp_refs_dir "$WM/.git/refs/heads/main"
 blk gp_packed_refs "$WM/.git/packed-refs"
-if command -v cygpath >/dev/null 2>&1; then
-  blk gp_backslash "$(cygpath -w "$W")\\.git\\hooks\\pre-push"
-  blk gp_case "C:/X/.GIT/HOOKS/a"
-  blk gp_case2 "$WM/.Git/Config"
-else echo "skip: gp_backslash, gp_case (not Windows)"; fi
+# the backslash form on EVERY platform: the lexer turns \ into / everywhere (on Linux it is just another spelling)
+if command -v cygpath >/dev/null 2>&1; then WBS="$(cygpath -w "$W")"; else WBS="$W"; fi
+blk gp_backslash "${WBS}\\.git\\hooks\\pre-push"
+blk gp_backslash2 "${WM//\//\\}\\.git\\config"
+# case: each platform's real rule. Windows and macOS have case-insensitive default filesystems (fold, so .GIT is the
+# same directory); on Linux .GIT really is a different directory (no fold, allowed).
+case "${OSTYPE:-}" in msys*|cygwin*|darwin*) CASEFOLD=1 ;; *) CASEFOLD=0 ;; esac
+if [ "$CASEFOLD" -eq 1 ]; then blk gp_case "C:/X/.GIT/HOOKS/a"; blk gp_case2 "$WM/.Git/Config"
+else alw gp_case "C:/X/.GIT/HOOKS/a"; alw gp_case2 "$WM/.Git/Config"; fi
+# the same rule on the other platforms, through the OSTYPE knob (it proves the branches, NOT that a real macOS
+# filesystem is case-insensitive or that this runs there)
+GP_OS=darwin22 blk gp_case_darwin "$WM/.GIT/HOOKS/a"
+GP_OS=msys blk gp_case_msys "$WM/.GIT/HOOKS/a"
+GP_OS=linux-gnu alw gp_case_linux "$WM/.GIT/HOOKS/a"
+GP_OS=linux-gnu blk gp_linux_exact_case "$WM/.git/hooks/a"
 blk gp_home_gitconfig "$(mp "$HOME")/.gitconfig"
 blk gp_tilde_gitconfig "~/.gitconfig"
 blk gp_config_git_dir "$(mp "$HOME")/.config/git/ignore"

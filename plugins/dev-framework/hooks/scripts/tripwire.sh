@@ -26,6 +26,19 @@ hook_need_jq 'git|gh|devfw|claude_env'
 
 hook_fail_closed
 export LC_ALL=C
+# A hooks.json timeout ALLOWS the call, so the hook ends itself first: every grep below runs inside the declared
+# 5 s run budget (hook_run) and an overrun BLOCKS. DEVFW_TEST_TRIPWIRE_BUDGET_MS (tests) can only LOWER the budget.
+if [[ "${DEVFW_TEST_TRIPWIRE_BUDGET_MS:-}" =~ ^[0-9]+$ ]] && [ "$DEVFW_TEST_TRIPWIRE_BUDGET_MS" -lt $(( HOOK_BUDGET * 1000 )) ]; then
+  HOOK_DEADLINE_MS=$(( HOOK_START_MS + DEVFW_TEST_TRIPWIRE_BUDGET_MS ))
+fi
+# _tw_g <grep args>: 0 a match, 1 none. A -E grep is bounded by the budget (the DFA can fall back to a slow matcher
+# on some inputs); anything but 0 or 1 (a timeout is 124, a grep error 2) BLOCKS: a check that did not finish never allows.
+_tw_g() {
+  local rc=0
+  if [ "$1" = -E ]; then hook_run 5 grep "$@" || rc=$?; else grep "$@" || rc=$?; fi
+  case "$rc" in 0|1) return "$rc" ;; esac
+  hook_block "checking this command did not finish (grep exit $rc within the ${HOOK_BUDGET}s budget), so it is not allowed unchecked; nothing was changed, retrying is safe"
+}
 TW=$(mktemp -d) || hook_block "no temp dir"
 _tw_cleanup() { rm -rf "$TW"; }
 HOOK_CLEANUP=_tw_cleanup
@@ -80,22 +93,27 @@ _tw_verbs() {
 _tw_verbs
 
 # clean path: one -F grep over every word, one -E grep over every pattern. No hit -> nothing here is this hook's business.
-if ! grep -F -q -f "$TW/all.f" "$TW/norm" && ! grep -E -q -f "$TW/all.e" "$TW/norm"; then exit 0; fi
+if ! _tw_g -F -q -f "$TW/all.f" "$TW/norm" && ! _tw_g -E -q -f "$TW/all.e" "$TW/norm"; then exit 0; fi
 
 # something hit: per-rule classification.
 # _tw_f <word-file> / _tw_e <pattern-file>: 0 when the normalised text hits one; sets WORD to the first hit
 _tw_trim() { WORD="${WORD#"${WORD%%[![:space:]]*}"}"; WORD="${WORD%"${WORD##*[![:space:]]}"}"; }
-_tw_f() { WORD=""; grep -F -o -f "$1" "$TW/norm" > "$TW/hit" || true; read -r WORD < "$TW/hit" || true; _tw_trim; [ -n "$WORD" ]; }
-_tw_e() { WORD=""; grep -E -o -f "$1" "$TW/norm" > "$TW/hit" || true; read -r WORD < "$TW/hit" || true; _tw_trim; [ -n "$WORD" ]; }
-_tw_has() { grep -E -q -f "$1" "$TW/norm"; }
+_tw_f() { WORD=""; _tw_g -F -o -f "$1" "$TW/norm" > "$TW/hit" || true; read -r WORD < "$TW/hit" || true; _tw_trim; [ -n "$WORD" ]; }
+_tw_e() { WORD=""; _tw_g -E -o -f "$1" "$TW/norm" > "$TW/hit" || true; read -r WORD < "$TW/hit" || true; _tw_trim; [ -n "$WORD" ]; }
+_tw_has() { _tw_g -E -q -f "$1" "$TW/norm"; }
 
 # classify: KIND = latch | block (a strike) | none
-KIND=none; WORD=""
+KIND=none; WORD=""; STRIKE=0
 GITWORD='(^|[^a-z0-9_-])(git|gh)([^a-z0-9_-]|$)'
 if _tw_f "$TW/always" || _tw_e "$TW/e.always"; then KIND=latch
-elif grep -E -q -e "$GITWORD" "$TW/norm"; then
+elif _tw_g -E -q -e "$GITWORD" "$TW/norm"; then
   if _tw_f "$TW/latch"; then KIND=latch
-  elif _tw_f "$TW/block" || _tw_e "$TW/e.merge"; then KIND=block
+  elif _tw_f "$TW/block"; then
+    KIND=block
+    # only merge and ref-write hits are strikes (controller ruling); .git/config, gh auth token, credential fill,
+    # repo sync, --git-dir, packed-refs, content / status writes ... block without counting
+    case "$WORD" in git/refs|update-ref|updateref|createref|deleteref|mergepullrequest|mergebranch|enablepullrequestautomerge) STRIKE=1 ;; esac
+  elif _tw_e "$TW/e.merge"; then KIND=block; STRIKE=1
   elif _tw_has "$TW/e.cspath" && _tw_has "$TW/e.csflag"; then
     KIND=block; _tw_e "$TW/e.cspath"
   fi
@@ -107,7 +125,7 @@ STATE="${STATE%$'\r'}"; P="${P%$'\r'}"
 SID="$HOOK_SESSION"; [[ "$SID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || SID=""
 LATCHED=0
 [ -z "$SID" ] || [ ! -e "$STATE/latch/$SID" ] || LATCHED=1
-if [ "$LATCHED" -eq 1 ] && [ "$KIND" = none ] && grep -F -q -e 'bin/merge' "$TW/norm"; then KIND=latched-merge; WORD=bin/merge; fi
+if [ "$LATCHED" -eq 1 ] && [ "$KIND" = none ] && _tw_g -F -q -e 'bin/merge' "$TW/norm"; then KIND=latched-merge; WORD=bin/merge; fi
 [ "$KIND" != none ] || exit 0
 
 read -r SHA _ < <(sha256sum "$TW/raw")
@@ -134,7 +152,7 @@ else
   REASON="'$WORD' is not allowed here"
   [[ "$WORD" != *merge* ]] || MORE+=("$MERGE_LINE")
   # a strike; the second one in a session latches too
-  if [ -n "$SID" ]; then
+  if [ "$STRIKE" -eq 1 ] && [ -n "$SID" ]; then
     printf '%s\n' "$WORD" 2>/dev/null >> "$STATE/strikes/$SID" || true
     N=0
     while read -r _; do N=$((N + 1)); done 2>/dev/null < "$STATE/strikes/$SID" || true

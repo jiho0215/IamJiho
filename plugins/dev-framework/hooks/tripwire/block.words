@@ -1,6 +1,5 @@
 .git/hooks
 .git/config
-.git/refs
 packed-refs
 update-ref
 --git-dir

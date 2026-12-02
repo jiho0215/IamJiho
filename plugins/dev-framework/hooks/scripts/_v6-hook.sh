@@ -77,6 +77,26 @@ hook_net() {
   return "$__hn_rc"
 }
 
+# hook_run <per-call-seconds> <command> [args...]: LOCAL work that must not outlive the run budget (a matching stage
+# whose time depends on the input). Runs the command with its own stdout / stderr, bounded by min(per-call, time left);
+# returns its exit code (124 on a timeout: the caller must treat that as a failure, never as "no match"). With less
+# than 1 s left it does not run the command and blocks (a hooks.json timeout ALLOWS the call, so an overrun must end
+# as a block first). Call it in the hook's own shell, never inside $( ... ).
+hook_run() {
+  local __hr_t="$1" __hr_left __hr_cap __hr_s __hr_rc=0
+  shift
+  _hook_now_ms
+  __hr_left=$(( HOOK_DEADLINE_MS - HOOK_NOW_MS ))
+  if [ "$__hr_left" -lt 1000 ]; then
+    hook_block "time budget ran out (${HOOK_BUDGET}s per run) before a check could run; not allowing this (nothing was changed, retrying is safe)"
+  fi
+  __hr_cap=$__hr_left
+  if [[ "$__hr_t" =~ ^[0-9]+$ ]] && [ $(( __hr_t * 1000 )) -lt "$__hr_cap" ]; then __hr_cap=$(( __hr_t * 1000 )); fi
+  printf -v __hr_s '%d.%03d' $(( __hr_cap / 1000 )) $(( __hr_cap % 1000 ))
+  timeout "$__hr_s" "$@" || __hr_rc=$?
+  return "$__hr_rc"
+}
+
 # scope_net <out-var> <per-call-seconds> <command> [args...]: bin/_scope.sh's network seam. hook_net with stderr
 # dropped, in this shell (so a budget block exits the hook and HOOK_NET_SPENT_MS stays here). Never inside $( ... ).
 scope_net() { hook_net "$1" null "$2" "${@:3}"; }

@@ -151,7 +151,7 @@ vfb=$(sed -n 's/^VF_BUDGET_MS=\([0-9][0-9]*\)$/\1/p' "$SCRIPTS/git-hooks-verify.
 offenders() {  # offenders <file> [<helper>, default hook_net]: prints "lineno: text" for each violation
   awk -v h="${2:-hook_net}" '
     /^[[:space:]]*#/ { next }
-    $0 ~ ("^" h "\\(\\)[[:space:]]*\\{") { inhn = 1 }
+    $0 ~ ("^(" h (h == "hook_net" ? "|hook_run" : "") ")\\(\\)[[:space:]]*\\{") { inhn = 1 }   # hook_run: _v6-hook.sh'"'"'s local-work bound
     inhn { if ($0 ~ /^\}/) inhn = 0; next }
     {
       line = $0; sub(/[[:space:]]#[^"]*$/, "", line)
@@ -236,6 +236,9 @@ x ok   'hook_block "cannot read this merge command exactly; write it as: gh pr m
 x ok   'SC="${DEVFW_BIN_DIR:-$HOOK_LIB_DIR/../../bin}/stop-check"'
 x ok   '# timeout 20 gh api in a comment'
 printf 'hook_net() {\n  __o=$(timeout "$s" "$@")\n}\n' > "$T/s.sh"; [ -z "$(offenders "$T/s.sh")" ] || fail "offenders reader flagged the hook_net body"
+printf 'hook_run() {\n  timeout "$s" "$@" || rc=$?\n}\nx=$(timeout 3 true)\n' > "$T/s.sh"
+[ "$(offenders "$T/s.sh" | wc -l)" -eq 1 ] || fail "offenders reader: the hook_run body is exempt under hook_net, the bare timeout after it is not: $(offenders "$T/s.sh")"
+[ "$(offenders "$T/s.sh" scope_net | wc -l)" -eq 2 ] || fail "offenders reader: hook_run's body is exempt only under hook_net"
 # per-layer helpers: each file is held to ITS helper, and only that helper's own body is exempt
 xh() { printf '%s\n' "$3" > "$T/s.sh"; local got; got=$(offenders "$T/s.sh" "$1"); if [ "$2" = flag ]; then [ -n "$got" ] || fail "offenders reader ($1) missed: $3"; else [ -z "$got" ] || fail "offenders reader ($1) flagged: $3 ($got)"; fi; }
 xh scope_net flag 'git -C "$d" fetch -q origin main'
