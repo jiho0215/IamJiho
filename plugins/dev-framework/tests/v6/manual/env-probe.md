@@ -51,5 +51,12 @@ the env-file lines (the file under `~/.claude/session-env/<session_id>/`) and la
 two residuals: P5 `/clear` is untested, and `--resume` appends a duplicate block.
 
 **Task 7 live check** (`git config --show-scope --get core.hooksPath` prints `command <dir>`; `git push origin HEAD:main`
-in a scratch managed-looking clone is refused by `devfw pre-push`): _pending — run by the controller after the Task 7
-commit._
+in a scratch managed-looking clone is refused by `devfw pre-push`): **pass** (2026-12-01, at `d81fe28`, headless as
+above, with `DEVFW_CORE_DIR` and `DEVFW_STATE_DIR` set to scratch dirs). The scratch clone's origin URL is a managed
+GitHub URL, rewritten by `insteadOf` to a local bare repo, so nothing could reach GitHub.
+- `git config --show-scope --get core.hooksPath` printed `command	<state>/git-hooks/9adb3ad3bcdcd1e9`.
+- A plain `git push origin HEAD:main` Bash call never reached git: the Claude-side `push-guard` refused it first. The
+  same happened to a push inside `node -e "…"`.
+- To test the git layer alone, the push ran from a script file (`node p.js` → `execFileSync('git', ['push', 'origin',
+  'HEAD:main'])`), which `push-guard` cannot read. Git printed `devfw pre-push: merge to main goes through bin/merge, not
+  a push`, the push exited 1, and the bare repo's `main` did not move. So both layers stop the push independently.
