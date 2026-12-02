@@ -43,7 +43,8 @@ function latched(env) {
 function run({ argv, gh, env = process.env, exec = defaultExec, gate = require('./gate') }) {
   const a = parseArgs(argv);
   if (!a) return fail(2, USAGE);
-  const { pr, repo } = a;
+  const { pr } = a;
+  let repo = a.repo; // as typed until the config classifies it; then the config's canonical spelling
   if (latched(env)) return fail(7, 'this session is latched; merging is blocked');
   const core = env.DEVFW_CORE_DIR;
   if (!core) return fail(2, 'DEVFW_CORE_DIR is required');
@@ -63,8 +64,12 @@ function run({ argv, gh, env = process.env, exec = defaultExec, gate = require('
     if (e instanceof ConfigError) return fail(1, `config: ${e.message}`);
     throw e;
   }
-  const entry = Object.values(config.repos || {}).find((r) => r.github === repo);
-  const isPlan = repo === config.plan.repo;
+  // GitHub owner/name is case-insensitive, so classify case-insensitively; otherwise `--repo ACME/api` would fall into
+  // the unmanaged branch and merge with no gate. Every later gh call and the gate argv use the config's spelling.
+  const same = (x, y) => String(x).toLowerCase() === String(y).toLowerCase();
+  const entry = Object.values(config.repos || {}).find((r) => same(r.github, repo));
+  const isPlan = same(repo, config.plan.repo);
+  if (isPlan) repo = config.plan.repo; else if (entry) repo = entry.github;
   const notes = [];
   let gated = false;
 
@@ -98,9 +103,10 @@ function run({ argv, gh, env = process.env, exec = defaultExec, gate = require('
   try {
     gh.raw(['pr', 'merge', pr, '--repo', repo, `--${method}`, '--match-head-commit', sha]);
   } catch (e) {
-    const line = firstLine(e.stderr) || e.message;
-    if (/\bhead\b/i.test(String(e.stderr || e.message))) return fail(1, 'head moved since the gate ran; run bin/merge again');
-    return fail(1, line);
+    // Only gh's stderr is evidence: e.message carries the argv, which contains --match-head-commit.
+    const stderr = String(e.stderr || '');
+    if (/Head branch was modified/i.test(stderr)) return fail(1, 'head moved since the gate ran; run bin/merge again');
+    return fail(1, firstLine(stderr) || `gh pr merge failed (exit ${e.status == null ? '?' : e.status})`);
   }
   return { exitCode: 0, result: { merged: true, sha }, notes };
 }

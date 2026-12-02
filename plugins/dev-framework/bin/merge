@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 'use strict';
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { createGh } = require(path.join(__dirname, '..', 'lib', 'gh.js'));
 const { run } = require(path.join(__dirname, '..', 'lib', 'merge.js'));
+// lib/gh.js's default exec lets gh's stderr through to ours, which would put gh's text before `devfw merge: <reason>`.
+// Capture it (it still rides on the thrown error as e.stderr, which lib/merge.js reads).
+const exec = (args, input) => execFileSync('gh', args, { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] });
 let out;
 try {
-  out = run({ argv: process.argv.slice(2), gh: createGh(), env: process.env });
+  out = run({ argv: process.argv.slice(2), gh: createGh({ exec }), env: process.env });
 } catch (e) {
   out = { exitCode: 1, result: { error: e.message }, reason: e.message };
 }

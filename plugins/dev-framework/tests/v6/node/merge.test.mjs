@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +28,7 @@ function coreDir(cfg = CFG) {
 }
 
 // Recording gh. state/sha: the `pr view` JSON; mergeErr: stderr text to fail `pr merge` with; statusErr: fail the POST.
-function rig({ state = 'OPEN', sha = SHA, mergeErr = null, statusErr = null } = {}) {
+function rig({ state = 'OPEN', sha = SHA, mergeErr = null, statusErr = null, viewErr = false } = {}) {
   const calls = [];
   const exec = (args, input) => {
     if (args[0] === 'api') {
@@ -37,8 +37,14 @@ function rig({ state = 'OPEN', sha = SHA, mergeErr = null, statusErr = null } = 
       return '{}';
     }
     calls.push({ kind: 'raw', args });
-    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: sha, state });
-    if (args[0] === 'pr' && args[1] === 'merge' && mergeErr) { const e = new Error('gh failed'); e.stderr = mergeErr; throw e; }
+    if (args[0] === 'pr' && args[1] === 'view') {
+      if (viewErr) { const e = new Error('Command failed: gh ' + args.join(' ')); e.stderr = 'HTTP 502'; e.status = 1; throw e; }
+      return JSON.stringify({ headRefOid: sha, state });
+    }
+    if (args[0] === 'pr' && args[1] === 'merge' && mergeErr !== null) {
+      // As execFileSync throws it: message carries the whole argv (including --match-head-commit), stderr is separate.
+      const e = new Error('Command failed: gh ' + args.join(' ')); e.stderr = mergeErr; e.status = 1; throw e;
+    }
     return '';
   };
   return { gh: createGh({ exec }), calls };
@@ -223,3 +229,97 @@ test('mg_bin_latched_exit_7', () => {
   assert.equal(r.status, 7);
   assert.match(r.stderr.split('\n')[0], /^devfw merge: .*latched/);
 });
+
+// --- C-1: GitHub owner/name is case-insensitive; a different spelling must not leave the gate or the lease ---
+test('mg_case_code_repo_gets_gate', () => {
+  const refuse = { exitCode: 6, result: { pass: false, reasons: ['r1'] } };
+  const a = go(['5', '--repo', 'ACME/api'], { gate: refuse });
+  assert.equal(a.out.exitCode, 6);
+  assert.deepEqual(kinds(a.calls), ['gh:pr view']);
+  assert.equal(a.gateLog.length, 1);
+  // Passing gate: every later call, and the gate argv, uses the config's canonical spelling.
+  const b = go(['5', '--repo', 'ACME/Api']);
+  assert.equal(b.out.exitCode, 0);
+  assert.deepEqual(b.gateLog, [['--core-dir', b.core, '--repo', 'acme/api', '--pr', '5']]);
+  assert.deepEqual(kinds(b.calls), ['gh:pr view', 'api:repos/acme/api/statuses/' + SHA, 'gh:pr merge']);
+  assert.deepEqual(b.calls[2].args, ['pr', 'merge', '5', '--repo', 'acme/api', '--squash', '--match-head-commit', SHA]);
+});
+test('mg_case_plan_repo_gets_lease', () => {
+  const execLog = [];
+  const a = go(['5', '--repo', 'Acme/Core'], { exec: (c, args) => { execLog.push([c, ...args]); return { status: 4, stdout: '', stderr: 'lease mismatch\n' }; } });
+  assert.equal(a.out.exitCode, 4);
+  assert.equal(execLog.length, 1);
+  assert.deepEqual(kinds(a.calls), ['gh:pr view']);
+  const b = go(['5', '--repo', 'ACME/CORE']);
+  assert.equal(b.out.exitCode, 0);
+  assert.deepEqual(b.gateLog, []);
+  assert.deepEqual(kinds(b.calls), ['gh:pr view', 'gh:pr merge']);
+  assert.deepEqual(b.calls[1].args, ['pr', 'merge', '5', '--repo', 'acme/core', '--squash', '--match-head-commit', SHA]);
+});
+
+// --- I-1: fail-closed exits (run level) ---
+test('mg_pr_view_throws', () => {
+  const { out, calls } = go(ARGV, { viewErr: true });
+  assert.equal(out.exitCode, 1);
+  assert.match(out.reason, /cannot read PR acme\/api#5: HTTP 502/);
+  assert.deepEqual(kinds(calls), ['gh:pr view']);
+});
+test('mg_no_head_commit', () => {
+  for (const sha of ['', null, undefined]) {
+    const { out, calls, gateLog } = go(ARGV, { sha: sha === undefined ? '' : sha });
+    assert.equal(out.exitCode, 1, String(sha));
+    assert.match(out.reason, /no head commit/);
+    assert.deepEqual(kinds(calls), ['gh:pr view']);
+    assert.deepEqual(gateLog, []);
+  }
+});
+
+// --- I-2: "head moved" only on GitHub's own message in gh's stderr ---
+test('mg_merge_failure_empty_stderr_is_not_head_moved', () => {
+  const { out } = go(ARGV, { mergeErr: '' });
+  assert.equal(out.exitCode, 1);
+  assert.equal(out.reason, 'gh pr merge failed (exit 1)');
+});
+test('mg_merge_failure_other_head_sentence_is_not_head_moved', () => {
+  const { out } = go(ARGV, { mergeErr: 'Pull request is not mergeable: the head branch is not up to date with the base branch.\n' });
+  assert.equal(out.exitCode, 1);
+  assert.equal(out.reason, 'Pull request is not mergeable: the head branch is not up to date with the base branch.');
+});
+test('mg_merge_failure_real_head_message_is_head_moved', () => {
+  const { out } = go(ARGV, { mergeErr: 'X Pull request is not mergeable: HEAD BRANCH WAS MODIFIED. Review and try the merge again.\n' });
+  assert.equal(out.exitCode, 1);
+  assert.match(out.reason, /head moved since the gate ran/);
+});
+
+// --- I-1: the wrapper with a stand-in gh (a copy of node + a preload that only fires in that copy): no real gh, no network ---
+function fakeGhDir(mode) {
+  const dir = mkdtempSync(join(tmpdir(), 'devfw-fakegh-'));
+  const exe = join(dir, process.platform === 'win32' ? 'gh.exe' : 'gh');
+  copyFileSync(process.execPath, exe); chmodSync(exe, 0o755);
+  const log = join(dir, 'calls.log');
+  writeFileSync(join(dir, 'pre.cjs'), [
+    "const path = require('path');",
+    "if (!/^gh(\\.exe)?$/i.test(path.basename(process.execPath))) return;",
+    "require('fs').appendFileSync(process.env.FAKE_GH_LOG, process.argv.slice(1).join(' ') + '\\n');",
+    "const m = process.env.FAKE_GH_MODE;",
+    "if (m === 'null') { process.stdout.write('null'); process.exit(0); }",
+    "if (m === 'nohead') { process.stdout.write(JSON.stringify({ headRefOid: '', state: 'OPEN' })); process.exit(0); }",
+    "process.stderr.write('HTTP 502\\n'); process.exit(1);",
+  ].join('\n'));
+  const pre = join(dir, 'pre.cjs').split('\\').join('/');
+  return { dir, log, env: { PATH: dir, NODE_OPTIONS: '--require ' + pre, FAKE_GH_LOG: log, FAKE_GH_MODE: mode, DEVFW_CORE_DIR: dir } };
+}
+for (const [mode, re] of [['throw', /^devfw merge: cannot read PR acme\/api#5/], ['nohead', /^devfw merge: .*no head commit/], ['null', /^devfw merge: /]]) {
+  test('mg_bin_failclosed_' + mode, () => {
+    const g = fakeGhDir(mode);
+    const env = { ...process.env, ...g.env };
+    delete env.DEVFW_SESSION_ID;
+    const r = spawnSync(process.execPath, [MERGE_BIN, ...ARGV], { encoding: 'utf8', env, cwd: g.dir });
+    assert.notEqual(r.status, 0, r.stderr);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr.split('\n')[0], re);
+    const lines = existsSync(g.log) ? readFileSync(g.log, 'utf8').trim().split('\n') : [];
+    assert.ok(lines.length >= 1, 'the stand-in gh was never reached: ' + r.stderr);
+    assert.ok(lines.every((l) => /\bpr view\b/.test(l)), 'only pr view may run: ' + lines.join(' | '));
+  });
+}
