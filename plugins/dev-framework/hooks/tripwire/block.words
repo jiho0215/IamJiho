@@ -1,0 +1,17 @@
+.git/hooks
+.git/config
+.git/refs
+packed-refs
+update-ref
+--git-dir
+git_dir
+gh auth token
+credential fill
+repo sync
+git/refs
+mergepullrequest
+mergebranch
+enablepullrequestautomerge
+updateref
+createref
+deleteref

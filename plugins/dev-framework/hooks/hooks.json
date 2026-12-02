@@ -1,5 +1,5 @@
 {
-  "description": "Dev-framework harness (v6): plan digest, plan-edit lease guard, freeze gate, merge gate, push guard, claim guard, git-hook install and per-call verify, stop backstop; v5 pattern loading, test capture and session lifecycle kept until Plan 4",
+  "description": "Dev-framework harness (v6): plan digest, plan-edit lease guard, freeze gate, merge gate, push guard, claim guard, git-hook install and per-call verify, text tripwire, git-path guard, stop backstop; v5 pattern loading, test capture and session lifecycle kept until Plan 4",
   "hooks": {
     "SessionStart": [
       {
@@ -16,7 +16,8 @@
         "matcher": "Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [
           { "type": "command", "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/plan-edit-guard.sh", "timeout": 30 },
-          { "type": "command", "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/freeze-gate.sh", "timeout": 30 }
+          { "type": "command", "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/freeze-gate.sh", "timeout": 30 },
+          { "type": "command", "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/git-path-guard.sh", "timeout": 10 }
         ]
       },
       {
@@ -26,7 +27,8 @@
           { "type": "command", "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/merge-gate-hook.sh", "timeout": 120 },
           { "type": "command", "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/push-guard.sh", "timeout": 30 },
           { "type": "command", "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/claim-guard.sh", "timeout": 30 },
-          { "type": "command", "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/git-hooks-verify.sh", "timeout": 12 }
+          { "type": "command", "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/git-hooks-verify.sh", "timeout": 12 },
+          { "type": "command", "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/tripwire.sh", "timeout": 10 }
         ]
       }
     ],

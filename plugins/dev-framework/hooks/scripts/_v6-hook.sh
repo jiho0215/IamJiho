@@ -96,9 +96,16 @@ hook_init() {
   command -v jq >/dev/null 2>&1 || HOOK_HAVE_JQ=0
   # the parser reads a leading ~ / $HOME as this literal path (ruling R20)
   if [ -n "${HOME:-}" ]; then DEVFW_PARSE_HOME=$(devfw_path "$HOME" 2>/dev/null) || DEVFW_PARSE_HOME=""; export DEVFW_PARSE_HOME; fi
-  HOOK_TOOL=$(hook_field .tool_name)
-  HOOK_CWD=$(hook_field .cwd)
-  HOOK_AGENT_ID=$(hook_field .agent_id)
+  # the five fields every hook reads, in ONE jq call (a call costs a process start, ~30-60 ms on Windows, and an
+  # 8 MB input is parsed once, not five times). Fields are joined by U+001F, which `read` keeps empty fields for;
+  # null reads as empty, false and 0 as such, CR and LF inside a value become a space (as hook_field drops CR).
+  HOOK_TOOL=""; HOOK_CWD=""; HOOK_AGENT_ID=""; HOOK_SESSION=""; HOOK_TOOL_USE_ID=""
+  if [ -n "$HOOK_JSON" ] && [ "$HOOK_HAVE_JQ" -eq 1 ]; then
+    IFS=$'\037' read -r HOOK_TOOL HOOK_CWD HOOK_AGENT_ID HOOK_SESSION HOOK_TOOL_USE_ID < <(
+      jq -r '[.tool_name, .cwd, .agent_id, .session_id, .tool_use_id] | map(if . == null then "" else tostring | gsub("[\r\n]"; " ") end) | join("\u001f")' \
+        <<<"$HOOK_JSON" 2>/dev/null) || true
+    HOOK_TOOL_USE_ID="${HOOK_TOOL_USE_ID%$'\r'}"   # a Windows jq ends its line with CRLF: the last field keeps the CR
+  fi
 }
 
 # hook_need_jq <ERE>: ruling R24. With jq present, returns. Without jq: if the RAW hook input matches <ERE> (the

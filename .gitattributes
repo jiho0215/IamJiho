@@ -2,4 +2,5 @@ plugins/dev-framework/bin/** text eol=lf
 plugins/dev-framework/tests/v6/** text eol=lf
 plugins/dev-framework/hooks/scripts/** text eol=lf
 plugins/dev-framework/hooks/git/** text eol=lf
+plugins/dev-framework/hooks/tripwire/** text eol=lf
 plugins/dev-framework/lib/** text eol=lf

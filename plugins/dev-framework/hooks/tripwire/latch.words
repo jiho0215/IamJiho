@@ -1,0 +1,14 @@
+--no-ver
+hookspath
+git_config
+--config-env
+include.path
+includeif
+send-pack
+receive-pack
+remote-http
+remote-ext
+env -i
+--ignore-environment
+git_exec_path
+--exec-path

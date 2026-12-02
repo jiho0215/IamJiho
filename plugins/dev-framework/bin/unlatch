@@ -1,0 +1,28 @@
+#!/bin/bash
+# bin/unlatch <session-id>: the OWNER clears a session's tripwire latch (hooks/scripts/tripwire.sh) from their own
+# terminal. Removes <state>/latch/<session-id> and <state>/strikes/<session-id>; <state> is $DEVFW_STATE_DIR or
+# ~/.devfw. Refuses (exit 2, "unlatch needs a terminal") unless stdin is a TTY, and then makes the operator retype
+# the session id, read from /dev/tty. The agent's Bash tool has no TTY, so this needs no tripwire word.
+# The decision itself is the function ul_clear (sourced by tests/v6/hooks/tripwire.test.sh, which has no TTY).
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_lib.sh"
+
+# ul_clear <session-id> <typed>: exit-2 die unless <typed> is the session id; else remove its latch and strikes.
+ul_clear() {
+  local sid="$1" typed="${2//$'\r'/}" state
+  [ "$typed" = "$sid" ] || devfw_die 2 "the session id you typed does not match; nothing changed"
+  state=$(devfw_path "${DEVFW_STATE_DIR:-$HOME/.devfw}")
+  rm -f "$state/latch/$sid" "$state/strikes/$sid"
+  echo "unlatch: cleared session $sid"
+}
+
+ul_main() {
+  local sid="${1:-}" ans=""
+  [ $# -eq 1 ] && [[ "$sid" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || devfw_die 2 "usage: unlatch <session-id>"
+  [ -t 0 ] || devfw_die 2 "unlatch needs a terminal"
+  printf 'Retype the session id (%s) to clear its latch: ' "$sid" >/dev/tty 2>/dev/null \
+    || devfw_die 2 "unlatch cannot open /dev/tty to ask for the session id"
+  IFS= read -r ans </dev/tty || devfw_die 2 "unlatch cannot read the session id from /dev/tty"
+  ul_clear "$sid" "$ans"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then ul_main "$@"; fi
