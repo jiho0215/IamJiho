@@ -134,6 +134,10 @@ NOLATCH_ROWS=(
   'gh repo sync acme/api --force'
   'cat .git/config'
   'gh auth token'
+  # (final review I2) the state / hook dir deleted in the same command as a git operation (git runs no hook when
+  # core.hooksPath names a missing dir); probe p3b pushed to main this way
+  'rm -rf ~/.devfw/git-hooks; git push origin HEAD:main'
+  'rm -rf ~/.devfw && git push origin HEAD:main'
   # (final review I1) non-literal PR number and repo segments
   'PR=5; gh api -X PUT repos/acme/api/pulls/$PR/merge'
   'gh api -X PUT "repos/{owner}/{repo}/pulls/${PR}/merge"'
@@ -305,6 +309,7 @@ ALLOW_ROWS=(
   'grep -rn hooksPath plugins/'
   'gh api repos/acme/api/contents/README.md'
   'gh api repos/{owner}/{repo}/pulls/5 --jq .mergeable'
+  'cat ~/.devfw/detect/last.json'
   'gh api repos/acme/api/statuses/abc123 --jq .[0].state'
   'bin/claim 5 x --repo-dir . --base main --core-dir "$DEVFW_CORE_DIR"'
   'git status'
@@ -704,7 +709,8 @@ fi
 # status write needs a path entry AND a flag entry, so those rows list their partners. (`.git/refs` was dropped from
 # block.words: `git/refs` is a substring of it, so a row could never hit exactly one of the two.) Every word-file line
 # must have a row (completeness check below).
-TABLE='.devfw/latch@@rm ~/.devfw/latch/s1
+TABLE='.devfw/latch@@rm ~/.devfw/latch/s1@@.devfw
+.devfw@@rm -rf ~/.devfw/git-hooks; git push origin x
 claude_env_file@@cat $CLAUDE_ENV_FILE
 --no-ver@@git push --no-ver
 hookspath@@git -c core.hookspath=x push
@@ -813,7 +819,7 @@ if [ -z "${TW_ONLY:-}" ] || [[ "$TW_ONLY" == word* ]] || [[ "$TW_ONLY" == table*
     tabentries=$(sed 's/@@.*//' <<<"$TABLE" | sort -u)
     allentries=$( { printf '%s\n' "$FIXED"; printf '%s\n' "$EREV"; } | sed '/^$/d' | sort -u)
     nfixed=$(printf '%s\n' "$FIXED" | sed '/^$/d' | wc -l)
-    [ "$nfixed" -eq 32 ] || fail "word table: the three word files hold $nfixed fixed words, want 32 (2 + 14 + 16)"
+    [ "$nfixed" -eq 33 ] || fail "word table: the three word files hold $nfixed fixed words, want 33 (2 + 14 + 17)"
     missing=$(comm -13 <(printf '%s\n' "$tabentries") <(printf '%s\n' "$allentries"))
     [ -z "$missing" ] || fail "word table: no row for: $(tr '\n' ',' <<<"$missing")"
     extra_rows=$(comm -23 <(printf '%s\n' "$tabentries") <(printf '%s\n' "$allentries"))
