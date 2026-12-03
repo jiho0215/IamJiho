@@ -184,6 +184,16 @@ expect pp_claim_exempt_needs_one_parent block "no claim for issue 93" hk git -C 
 S=$(ctree "$MAIN" $'claim t/94-x\n\nClaim-Issue: 940')
 expect pp_claim_exempt_needs_trailer block "no claim for issue 94" hk git -C "$W" push origin "$S:refs/heads/t/94-x" \
   && ok pp_claim_exempt_needs_trailer
+# (final review M6) ONE push carrying two claim-shaped lines for the same issue: the ls-remote runs before either lands,
+# so each line alone passes every exemption clause (the control: each line pushed alone is exempt). Both claims landed
+# before the fix; the push is now refused whole and nothing lands.
+SA=$(ctree "$MAIN" $'claim t/96-a\n\nClaim-Issue: 96'); SB=$(ctree "$MAIN" $'claim t/96-b\n\nClaim-Issue: 96')
+expect pp_claim_two_slugs_one_push_blocks block "one push creates 2 claim branches for issue 96" \
+  hk git -C "$W" push origin "$SA:refs/heads/t/96-a" "$SB:refs/heads/t/96-b" \
+  && { [ -z "$(rsha heads/t/96-a)$(rsha heads/t/96-b)" ] && ok pp_claim_two_slugs_one_push_blocks \
+       || fail "pp_claim_two_slugs_one_push_blocks: a claim landed"; }
+expect pp_claim_one_slug_alone_exempt 0 - hk git -C "$W" push -q origin "$SA:refs/heads/t/96-a" \
+  && pushed pp_claim_one_slug_alone_exempt heads/t/96-a "$SA"
 # the exemption's ls-remote fails (fetch side broken; the push itself still works): block, saying what failed
 git -C "$W" config remote.origin.uploadpack /nonexistent
 S=$(ctree "$MAIN" $'claim t/95-x\n\nClaim-Issue: 95')

@@ -18,13 +18,15 @@
 #     differs from every parent there), the plan-edit lease must hold
 #     (gk_lease_check, reason prefix "plan change in pushed range: "). This catches a plan commit made with the
 #     pre-commit hook skipped, or made before the lease moved;
-#   6 t/<n>-...: claimed (scope_claim_ok), unless the line is bin/claim's own create-only push (_gk_claim_push_exempt);
+#   6 t/<n>-...: claimed (scope_claim_ok), unless the line is bin/claim's own create-only push (_gk_claim_push_exempt),
+#     and that exemption holds only when no other line of the same push names another t/<n>-... branch;
 #   7 t/<n>-...: issue <n> in the plan repo must not carry needs-ack.
 # Every network call goes through gk_net (constant 20 s bound); scope_claim_ok's go through scope_net -> gk_net.
 
 gk_pre_push() {
   local remote="$1" url="$2" in="$3" raw slug line lref lsha rref rsha first="" b n def rc out lab r
   local -a lines=() range=()
+  local -A tn=() tb=()
   raw=$(git config --get "remote.$remote.url" 2>/dev/null) || raw=""
   slug=$(gk_managed "${raw%$'\r'}" "$remote" "$url")
   [ -n "$slug" ] || return 0
@@ -36,6 +38,17 @@ gk_pre_push() {
   [ "${#lines[@]}" -eq 0 ] || { read -r _ _ first _ <<<"${lines[0]}"; }
   [ -n "$GK_SESSION" ] || gk_block "no session id; start a new session" "$slug" "$first"
   ! gk_latched || gk_block "session is latched; the owner must clear it" "$slug" "$first"
+  # (final review M6) per issue n, the distinct t/<n>-... branches this ONE push creates or updates: the claim-push
+  # exemption reads the remote before any line lands, so two claim-shaped lines t/<n>-x and t/<n>-y would each see no
+  # other claim and both pass (one issue, two claims)
+  for line in "${lines[@]}"; do
+    read -r _ lsha rref _ <<<"$line"
+    [[ "$lsha" =~ ^0+$ ]] && continue
+    [[ "$rref" =~ ^refs/heads/t/([1-9][0-9]*)- ]] || continue
+    n="${BASH_REMATCH[1]}"
+    [ -n "${tb[$n:$rref]:-}" ] && continue
+    tb[$n:$rref]=1; tn[$n]=$(( ${tn[$n]:-0} + 1 ))
+  done
 
   for line in "${lines[@]}"; do
     read -r lref lsha rref rsha <<<"$line"
@@ -81,7 +94,9 @@ gk_pre_push() {
     # 6: claim
     [[ "$b" =~ ^t/([1-9][0-9]*)- ]] || continue
     n="${BASH_REMATCH[1]}"
-    if ! _gk_claim_push_exempt "$remote" "$lsha" "$rsha" "$n" "$b" "$slug" "$rref"; then
+    if _gk_claim_push_exempt "$remote" "$lsha" "$rsha" "$n" "$b" "$slug" "$rref"; then
+      [ "${tn[$n]:-0}" -le 1 ] || gk_block "one push creates ${tn[$n]} claim branches for issue $n; push one claim (bin/claim)" "$slug" "$rref"
+    else
       rc=0; scope_claim_ok "$(pwd)" "$b" "$remote" || rc=$?
       [ "$rc" -ne 3 ] || gk_block "no claim for issue $n; run bin/claim first" "$slug" "$rref"
       [ "$rc" -eq 0 ] || gk_block "cannot verify the claim (fetch failed)" "$slug" "$rref"
