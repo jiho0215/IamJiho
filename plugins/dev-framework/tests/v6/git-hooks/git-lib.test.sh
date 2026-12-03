@@ -44,6 +44,32 @@ gl 'gk_managed ssh://git@github.com/acme/core.git'
 [ "$R" = "0|acme/core" ] || fail "gl_managed ssh form: $R"
 gl 'gk_managed https://github.com/other/x.git "" https://github.com/acme/api-x.git; echo "rc=$?"'
 [ "$R" = "0|rc=0" ] && ok gl_managed_none || fail "gl_managed_none: $R"
+# gl_scope_slug_spellings (final review I3): every valid spelling of a GitHub URL names the repo (before the fix only
+# lowercase https / git@ / ssh://git@ forms did, so these pushes were unscoped); look-alikes and an SSH host alias
+# (a documented residual) name nothing.
+SLUG_ROWS='https://GitHub.com/Acme/API.GIT@Acme/API
+http://github.com/acme/api@acme/api
+https://github.com:443/acme/api.git@acme/api
+https://user@github.com/acme/api.git/@acme/api
+ssh://git@ssh.github.com:443/acme/api.git@acme/api
+SSH://git@GITHUB.COM/acme/api@acme/api
+git+ssh://git@github.com/acme/api.git@acme/api
+git@GITHUB.COM:acme/api.git@acme/api
+git@ssh.github.com:acme/api@acme/api
+github.com:acme/api@acme/api
+https://github.com.evil.com/acme/api@
+https://evil.com/github.com/acme/api@
+git@github-work:acme/api@
+https://github.com/acme/api/pull/5@'
+r=0
+while IFS= read -r line; do
+  u="${line%@*}"; want="${line##*@}"
+  got=$(bash -c "$LIBS; scope_slug \"\$1\"" _ "$u" 2>&1 | tr -d '\r')
+  [ "$got" = "$want" ] || { fail "gl_scope_slug_spellings ($u): got '$got', want '$want'"; r=1; }
+done <<<"$SLUG_ROWS"
+[ "$r" -eq 1 ] || ok gl_scope_slug_spellings
+gl 'gk_managed https://GITHUB.COM:443/ACME/API.git'
+[ "$R" = "0|acme/api" ] && ok gl_managed_spelling || fail "gl_managed_spelling: $R"
 
 # gl_default_of
 gl 'gk_default_of Acme/API; gk_default_of other/x'

@@ -14,15 +14,20 @@
 #
 # Locals here are prefixed _sc_ so that a scope_net <outvar> never names a local of scope_net's own implementation.
 
-# scope_slug <url>: owner/name for the three GitHub URL forms (https://[user@]github.com/o/n[.git][/],
-# git@github.com:o/n[.git], ssh://git@github.com/o/n[.git]), else nothing.
+# scope_slug <url>: owner/name (as written) for a GitHub URL, else nothing. Final review I3: the host and the scheme
+# in any case, http or https, any port, an optional user, github.com or ssh.github.com (GitHub's SSH over 443), and a
+# `.git` suffix in any case:
+#   http[s]://[user@](ssh.)github.com[:port]/o/n[.git][/]
+#   ssh://[user@](ssh.)github.com[:port]/o/n[.git][/]   (also git+ssh:// and ssh+git://)
+#   [user@](ssh.)github.com:o/n[.git]
+# An SSH host alias (`git@github-work:o/n`, mapped in ~/.ssh/config) is not recognised (README fail-open item).
 scope_slug() {
-  local _sc_u="${1%/}"
-  _sc_u="${_sc_u%.git}"
-  if [[ "$_sc_u" =~ ^https://([^/@]+@)?github\.com/([^/]+)/([^/]+)$ ]]; then
-    printf '%s/%s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
-  elif [[ "$_sc_u" =~ ^(git@github\.com:|ssh://git@github\.com/)([^/]+)/([^/]+)$ ]]; then
-    printf '%s/%s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+  local _sc_u="${1%/}" _sc_h='([Ss][Ss][Hh]\.)?[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]' _sc_n
+  case "${_sc_u,,}" in *.git) _sc_u="${_sc_u:0:${#_sc_u}-4}" ;; esac
+  if [[ "$_sc_u" =~ ^([Hh][Tt][Tt][Pp][Ss]?|([Gg][Ii][Tt]\+)?[Ss][Ss][Hh](\+[Gg][Ii][Tt])?)://([^/@]+@)?${_sc_h}(:[0-9]+)?/([^/]+)/([^/]+)$ ]] \
+     || [[ "$_sc_u" =~ ^([^/@:]+@)?${_sc_h}:([^/]+)/([^/]+)$ ]]; then
+    _sc_n=${#BASH_REMATCH[@]}
+    printf '%s/%s\n' "${BASH_REMATCH[_sc_n-2]}" "${BASH_REMATCH[_sc_n-1]}"
   fi
 }
 

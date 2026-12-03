@@ -408,7 +408,7 @@ hook_managed_repos() {
   hook_cfg '.plan.repo, ((.repos // {}) | .[] | .github)'
 }
 
-# _hook_slug <url>: owner/name for the three GitHub URL forms, else nothing (bin/_scope.sh scope_slug).
+# _hook_slug <url>: owner/name for a GitHub URL, else nothing (bin/_scope.sh scope_slug).
 _hook_slug() { scope_slug "$1"; }
 
 # hook_repo_for_remote <dir> <remote>: the managed owner/name (config spelling) that <remote> of the repo at

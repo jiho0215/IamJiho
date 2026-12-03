@@ -51,6 +51,32 @@ PP_W="$(mp "$W")" PP_SPEC=HEAD:refs/heads/main expect pp_default_via_node block 
   && ok pp_default_via_node
 expect pp_default_via_url block "goes through bin/merge" hk git -C "$W" push https://github.com/acme/api.git HEAD:main \
   && ok pp_default_via_url
+# (final review I3) other valid spellings of the same GitHub URL. Each is mapped by insteadOf to the local bare repo,
+# and GIT_ALLOW_PROTOCOL=file makes any spelling that is NOT mapped fail before a connection, so nothing can reach
+# github.com. Before the fix each was unscoped and pushed to main.
+for u in https://GitHub.com/acme/api.git http://github.com/acme/api.git https://github.com:443/acme/api.git \
+         ssh://git@ssh.github.com:443/acme/api.git git@GITHUB.COM:acme/api.git https://user@github.com/acme/api.GIT; do
+  git -C "$W" config --add "url.$(mp "$ORIGIN").insteadOf" "$u"
+  expect "pp_default_via_url_spelling[$u]" block "goes through bin/merge" \
+    hk env GIT_ALLOW_PROTOCOL=file git -C "$W" push "$u" HEAD:main && ok "pp_default_via_url_spelling[$u]"
+done
+# the guard itself: an unmapped spelling fails at the transport (no hook verdict, no network)
+expect pp_url_spelling_guard block "transport" hk env GIT_ALLOW_PROTOCOL=file git -C "$W" push https://GITHUB.com/acme/unmapped.git HEAD:main \
+  && ok pp_url_spelling_guard
+# (final review I6) the shims run `bash -p` (`env -S`): neither BASH_ENV (code run before the shim) nor an exported function
+# (here awk, which gk_managed uses to read managed.tsv) reaches the rules. Before the fix both pushed to main.
+printf 'exit 0\n' > "$TMP/benv"
+expect pp_bash_env_ignored block "goes through bin/merge" hk env BASH_ENV="$(mp "$TMP/benv")" git -C "$W" push origin HEAD:main \
+  && ok pp_bash_env_ignored
+expect pp_exported_function_ignored block "goes through bin/merge" hk env 'BASH_FUNC_awk%%=() { :; }' git -C "$W" push origin HEAD:main \
+  && ok pp_exported_function_ignored
+# SHELLOPTS=noexec made a hook read its rules and run none of them (exit 0); measured during the fix, it also
+# switched off a /bin/sh re-exec stage, which is why the shims are `env -S bash -p`. Shown on the reference-transaction
+# shim (an unclaimed t/ branch), because over this fixture's local transport noexec also breaks git's own
+# receive-pack, so a push fails for that reason and would prove nothing about the hook.
+expect pp_shellopts_noexec_ignored block "no claim for issue 77" hk env SHELLOPTS=noexec git -C "$W" branch t/77-nope \
+  && { ! git -C "$W" show-ref -q --verify refs/heads/t/77-nope && ok pp_shellopts_noexec_ignored \
+       || fail "pp_shellopts_noexec_ignored: the branch was created"; }
 
 # --- rule 3: delete / force
 expect pp_delete_blocks block "remote branch deletion is off" hk git -C "$W" push origin :t/41-x && ok pp_delete_blocks

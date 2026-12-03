@@ -1,4 +1,10 @@
-#!/bin/bash
+#!/usr/bin/env -S bash -p
+# Final review I6: the rules run in `bash -p` (privileged mode: BASH_ENV, ENV, SHELLOPTS, BASHOPTS and CDPATH from the
+# environment are ignored and no exported function is imported, so the caller cannot run code before the rules,
+# switch them off (SHELLOPTS=noexec) or replace a command they call, e.g. `awk() { :; }`). Measured on Git for
+# Windows 2.53: it drops the argument of `#!/bin/bash -p` (plain bash ran), and a /bin/sh stage that re-executes
+# `bash -p` is itself switched off by SHELLOPTS=noexec; `env -S` gets the whole `bash -p` and runs it. bash is found
+# on PATH (a planted bash is the README item-3 class).
 case "$0" in /*|[A-Za-z]:/*) d="${0%/*}" ;; *) d=$(cd "$(dirname "$0")" && pwd) ;; esac
 r=; { IFS= read -r -d '' r < "$d/plugin-root"; } 2>/dev/null; while [ "${r%$'\n'}" != "$r" ]; do r="${r%$'\n'}"; done
 [ -f "$r/hooks/git/dispatch.sh" ] || { echo "devfw git-hook: plugin not found at ${r:-?}; start a new session" >&2; exit 1; }
