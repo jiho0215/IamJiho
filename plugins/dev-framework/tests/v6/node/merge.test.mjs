@@ -61,7 +61,7 @@ function session(core, { record = {} } = {}) {
 }
 
 // Recording gh. state/sha: the `pr view` JSON; mergeErr: stderr text to fail `pr merge` with; statusErr: fail the POST.
-function rig({ state = 'OPEN', sha = SHA, mergeErr = null, statusErr = null, viewErr = false } = {}) {
+function rig({ state = 'OPEN', sha = SHA, mergeErr = null, statusErr = null, viewErr = false, url } = {}) {
   const calls = [];
   const exec = (args, input) => {
     if (args[0] === 'api') {
@@ -72,7 +72,8 @@ function rig({ state = 'OPEN', sha = SHA, mergeErr = null, statusErr = null, vie
     calls.push({ kind: 'raw', args });
     if (args[0] === 'pr' && args[1] === 'view') {
       if (viewErr) { const e = new Error('Command failed: gh ' + args.join(' ')); e.stderr = 'HTTP 502'; e.status = 1; throw e; }
-      return JSON.stringify({ headRefOid: sha, state });
+      // the url carries the canonical owner/name (final review I4); by default the name that was typed
+      return JSON.stringify({ headRefOid: sha, state, url: url === undefined ? `https://github.com/${args[4]}/pull/${args[2]}` : url });
     }
     if (args[0] === 'pr' && args[1] === 'merge' && mergeErr !== null) {
       // As execFileSync throws it: message carries the whole argv (including --match-head-commit), stderr is separate.
@@ -467,4 +468,36 @@ test('mg_c2_child_env_pinned', () => {
   assert.equal(seen.length, 1);
   assert.equal(seen[0].DEVFW_CONFIG, ge.DEVFW_CONFIG);
   assert.ok(!('GIT_CONFIG_PARAMETERS' in seen[0]));
+});
+
+// --- final review I4: a renamed / transferred managed repo is classified by the PR url's canonical name too ---
+test('mg_i4_old_name_still_gated', () => {
+  // typed by an OLD name GitHub still answers for; the PR url names acme/api (managed): gated, under the config's name.
+  // Before the fix the old name matched nothing, so the gate was skipped and the PR merged.
+  const { out, calls, gateLog } = go(['5', '--repo', 'acme/old-api'], { gate: REFUSE, url: 'https://github.com/acme/api/pull/5' });
+  assert.equal(out.exitCode, 6, out.reason);
+  assert.equal(gateLog.length, 1);
+  assert.equal(gateLog[0][3], 'acme/api');
+  assert.deepEqual(kinds(calls), ['gh:pr view']);
+  const ok = go(['5', '--repo', 'acme/old-api'], { url: 'https://github.com/ACME/API/pull/5' });
+  assert.equal(ok.out.exitCode, 0, ok.out.reason);
+  assert.deepEqual(ok.out.notes, ['acme/old-api is ACME/API on GitHub (renamed or transferred)']);
+  assert.deepEqual(ok.calls[2].args.slice(0, 5), ['pr', 'merge', '5', '--repo', 'acme/api']);
+});
+test('mg_i4_old_plan_name_gets_lease', () => {
+  const execLog = [];
+  const exec = (c, args) => { execLog.push([c, ...args]); return { status: 4, stdout: '', stderr: 'lease mismatch\n' }; };
+  const { out, gateLog } = go(['5', '--repo', 'acme/old-core'], { exec, url: 'https://github.com/acme/core/pull/5' });
+  assert.equal(out.exitCode, 4, out.reason);
+  assert.equal(execLog.length, 1);
+  assert.deepEqual(gateLog, []);
+});
+test('mg_i4_no_url_refused', () => {
+  for (const url of [null, '', 'https://example.com/acme/api/pull/5', 'https://github.com/acme/api/issues/5']) {
+    const { out, calls, gateLog } = go(ARGV, { url });
+    assert.equal(out.exitCode, 1, String(url));
+    assert.match(out.reason, /cannot tell which repository PR acme\/api#5 is in/);
+    assert.deepEqual(kinds(calls), ['gh:pr view']);
+    assert.deepEqual(gateLog, []);
+  }
 });

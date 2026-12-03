@@ -127,13 +127,20 @@ function run({ argv, gh, env = process.env, exec = defaultExec, gate = require('
 
   let view;
   try {
-    view = JSON.parse(gh.raw(['pr', 'view', pr, '--repo', repo, '--json', 'headRefOid,state']));
+    view = JSON.parse(gh.raw(['pr', 'view', pr, '--repo', repo, '--json', 'headRefOid,state,url']));
   } catch (e) {
     return fail(1, `cannot read PR ${repo}#${pr}: ${firstLine(e.stderr) || e.message}`);
   }
   if (view.state !== 'OPEN') return fail(1, `PR ${repo}#${pr} is ${view.state}, not OPEN`);
   const sha = view.headRefOid;
   if (!sha) return fail(1, `PR ${repo}#${pr} has no head commit`);
+  // The canonical owner/name (final review I4): GitHub answers for a renamed or transferred repo under its OLD name
+  // too, and the PR's url carries the current one. Classified by either name, so a managed repo typed by an old name
+  // is still gated. No url, or not a github.com PR url: refuse (fail closed).
+  const um = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+\/?$/i.exec(String(view.url || ''));
+  if (!um) return fail(1, `cannot tell which repository PR ${repo}#${pr} is in (gh pr view url ${JSON.stringify(view.url)})`);
+  const canonical = um[1];
+  const typed = repo;
 
   let config;
   try { config = loadConfig({ coreDir: core, env: { DEVFW_CONFIG: inst.config } }); } catch (e) {
@@ -145,13 +152,16 @@ function run({ argv, gh, env = process.env, exec = defaultExec, gate = require('
   const same = (x, y) => String(x).toLowerCase() === String(y).toLowerCase();
   // Classified by the install's managed.tsv and plan repo (both lowercase); the config (the same file, verified
   // unchanged) supplies only the canonical spelling and the merge method. A managed slug it cannot name fails closed.
-  const lc = String(repo).toLowerCase();
-  const isPlan = inst.planRepo !== '' && lc === inst.planRepo;
-  const entry = !isPlan && inst.managed.has(lc) ? Object.values(config.repos || {}).find((r) => same(r.github, repo)) : undefined;
-  if (!isPlan && inst.managed.has(lc) && !entry) return fail(1, `${repo} is managed by this session's install but the config has no repos entry for it; start a new session`);
-  if (isPlan && !same(config.plan.repo, repo)) return fail(1, `${repo} is this session's plan repo but the config names ${config.plan.repo}; start a new session`);
+  // The typed name and the canonical one (I4) are both tried.
+  const names = [typed, canonical].map((n) => String(n).toLowerCase());
+  const isPlan = inst.planRepo !== '' && names.includes(inst.planRepo);
+  const key = isPlan ? inst.planRepo : names.find((n) => inst.managed.has(n));
+  const entry = !isPlan && key ? Object.values(config.repos || {}).find((r) => same(r.github, key)) : undefined;
+  if (!isPlan && key && !entry) return fail(1, `${key} is managed by this session's install but the config has no repos entry for it; start a new session`);
+  if (isPlan && !same(config.plan.repo, key)) return fail(1, `${key} is this session's plan repo but the config names ${config.plan.repo}; start a new session`);
   if (isPlan) repo = config.plan.repo; else if (entry) repo = entry.github;
   const notes = [];
+  if (!same(typed, canonical)) notes.push(`${typed} is ${canonical} on GitHub (renamed or transferred)`);
   let gated = false;
 
   if (isPlan) {
