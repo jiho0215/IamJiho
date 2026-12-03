@@ -119,6 +119,9 @@ done
 if [ -n "$HOOK_CWD" ]; then CWD=$(devfw_path "$HOOK_CWD"); else CWD=$(devfw_path "$PWD"); fi
 WRC=0
 _vf_bounded WT WRC "checking the effective core.hooksPath (git rev-parse)" git -C "$CWD" rev-parse --is-inside-work-tree
+# rc 125 is hook_net's own infrastructure failure (no temp file): the question was never asked, so it must not read as
+# "no work tree" and skip check 5 (final review M3, carried Task 7)
+[ "$WRC" -ne 125 ] || hook_block "cannot check the effective core.hooksPath (git rev-parse could not run: no temp file) $VF_SLOW"
 WT="${WT%%[$'\r\n']*}"
 [ "$WT" = true ] || _vf_allow
 ASSIGN=()

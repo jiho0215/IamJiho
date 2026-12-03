@@ -206,6 +206,18 @@ slowgit "rev-parse --is-inside-work-tree"
 vfs sv1 "$NR" "git status" "PATH=$TMP/slowgit:$PATH" SLOW_GIT_S=30
 if want_block vf_check5_revparse_hang_blocks "checking the effective core.hooksPath (git rev-parse) took too long (stopped at the time limit,"; then
   in_time vf_check5_revparse_hang_blocks; fi
+# (final review M3) hook_net's own failure (exit 125: no temp file) on check 5's rev-parse blocks; before the fix it
+# read as "no work tree" and the call was allowed with check 5 skipped. A fake git marks when the install check has
+# run (its `hash-object`), and from then on a fake mktemp fails, so exactly check 5's hook_net cannot start.
+mkdir -p "$TMP/infra"
+printf '%s\n' '#!/bin/bash' "case \"\$*\" in *hash-object*) : > '$TMP/infra/marker' ;; esac" \
+  "exec '$(command -v git)' \"\$@\"" > "$TMP/infra/git"
+printf '%s\n' '#!/bin/bash' "[ ! -e '$TMP/infra/marker' ] || exit 1" "exec '$(command -v mktemp)' \"\$@\"" > "$TMP/infra/mktemp"
+chmod +x "$TMP/infra/git" "$TMP/infra/mktemp"
+rm -f "$TMP/infra/marker"
+vfs sv1 "$W" "git status" "PATH=$TMP/infra:$PATH"
+want_block vf_revparse_infra_error_blocks "cannot check the effective core.hooksPath (git rev-parse could not run: no temp file)" \
+  && { [ -e "$TMP/infra/marker" ] || fail "vf_revparse_infra_error_blocks: the install check never ran (marker missing)"; }
 
 [ -z "${VF_ONLY:-}" ] || { echo "PARTIAL: VF_ONLY=$VF_ONLY skipped the earlier rows ($fails failure(s)); not a full run"; exit 3; }
 fx_done
