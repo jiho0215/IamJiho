@@ -22,3 +22,9 @@ csflag [ ]-f[ ]
 csflag --field
 csflag --raw-field
 csflag --input
+# envset (final review C2, defence in depth; bin/merge and the git hooks no longer READ these): DEVFW_CONFIG or
+# DEVFW_CORE_DIR assigned (bash `X=`, `X+=`, `export X=`, `env X=`; PowerShell `$env:X = v`), or named after a command
+# that sets, exports or unsets a variable. Blocks with no git word and no strike (DEVFW_STATE_DIR: the always lines).
+envset devfw_(config|core_dir)\+?=
+envset env:devfw_(config|core_dir)}? ?\+?=
+envset (^|[^a-z0-9_-])(export|unset|declare|typeset|readonly|read|mapfile|readarray|printf -v|env -u|set-item|new-item|remove-item|clear-item|setenvironmentvariable)[^a-z0-9_-][^;&|]*devfw_(config|core_dir)

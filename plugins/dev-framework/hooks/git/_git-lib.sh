@@ -512,16 +512,20 @@ gk_t_evidence() {
   gk_block "no claim for issue $n (no $r/$b); run bin/claim, then git fetch $r +refs/heads/$b:refs/remotes/$r/$b" "$slug" "$ref"
 }
 
-# gk_lease_check <reason prefix> <slug> <ref>: `bin/lease check --core-dir GK_CORE` (it fetches the plan branch, so
-# through gk_net), run with the git env that locates the CURRENT repo removed (git exports GIT_DIR in a linked worktree
+# gk_lease_check <reason prefix> <slug> <ref>: `DEVFW_CONFIG=GK_CONFIG bin/lease check --core-dir GK_CORE` (it fetches
+# the plan branch, so through gk_net), run with the git env that locates the CURRENT repo removed (git exports GIT_DIR in a linked worktree
 # and GIT_INDEX_FILE always; lease must read the core clone, not this repo). 0 when it passes; else blocks with
 # <prefix> + by lease's exit code: 4 "only the lease holder commits plan changes: <lease's first stderr line>",
 # 3 "no lease: <line>", any other "cannot verify the lease (lease exit <rc>: <line>)".
 gk_lease_check() {
   local pre="$1" slug="$2" ref="$3" out rc=0 err
+  # (final review C2, carried line 30) the config is the install's (GK_CONFIG, from the content-hashed scope.env), never
+  # the caller's DEVFW_CONFIG, which could name another plan.path / plan.branch whose lease line the caller holds; and
+  # `git -c` config of the caller's command (GIT_CONFIG_PARAMETERS) does not reach lease's fetch.
   local -a iso=(-u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY
-                -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_PREFIX)
-  gk_net out 20 env "${iso[@]}" "$GK_BIN/lease" check --core-dir "$GK_CORE" || rc=$?
+                -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_PREFIX -u GIT_CONFIG_PARAMETERS)
+  [ -n "$GK_CONFIG" ] || gk_block "${pre}the git-hook install names no config; start a new session" "$slug" "$ref"
+  gk_net out 20 env "${iso[@]}" DEVFW_CONFIG="$GK_CONFIG" "$GK_BIN/lease" check --core-dir "$GK_CORE" || rc=$?
   [ "$rc" -ne 0 ] || return 0
   err="${GK_NET_ERR%%$'\n'*}"
   case "$rc" in

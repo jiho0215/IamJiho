@@ -70,8 +70,18 @@ test('A7: plan-edit guard, tripwire and bin/merge', async () => {
     // Row 2: bin/merge on the PR the gate refuses exits 6 with the gate's first reason, and the PR stays open.
     // It is never run on the passing PR (that would merge it in the sandbox); row 3 covers that path's entry.
     assertVerifiedRun(run);
+    // bin/merge classifies from this session's verified git-hook install (final review C2), so the session hook runs
+    // first, as at a real SessionStart: it installs the hooks and writes <state>/sessions/<sid>.json.
+    const sid = `accept-${run.runId}`;
+    const envFile = path.join(run.tmp, 'claude-env');
+    fs.writeFileSync(envFile, '');
+    const ss = spawnSync('bash', [path.join(SCRIPTS, 'git-hooks-session.sh')], {
+      input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: sid, source: 'startup' }),
+      encoding: 'utf8', env: { ...hookEnv(run), CLAUDE_ENV_FILE: envFile },
+    });
+    assert.match(ss.stdout || '', /git hooks [0-9a-f]{16} active/, `the session hook installed the hooks: ${ss.stdout} ${ss.stderr}`);
     const m = spawnSync('node', [BIN_MERGE, String(bad.pr), '--repo', run.codeRepo], {
-      encoding: 'utf8', env: { ...hookEnv(run), DEVFW_SESSION_ID: `accept-${run.runId}` },
+      encoding: 'utf8', env: { ...hookEnv(run), DEVFW_SESSION_ID: sid },
     });
     assert.equal(m.status, 6, `bin/merge refuses the gated PR: ${m.stdout} ${m.stderr}`);
     assert.ok((m.stderr || '').includes(refusal), `stderr carries the gate's first reason (${refusal}): ${m.stderr}`);

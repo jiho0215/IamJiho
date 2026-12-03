@@ -10,7 +10,8 @@
 #   latch.words             block + latch, with a git or gh word
 #   block.words             block, with a git or gh word
 #   verbs.ere               `<tag> <ERE>` lines: always (block + latch), merge (block: GitHub merge forms only),
-#                           cspath + csflag (block: a content / status write needs one of each); `#` lines are comments
+#                           cspath + csflag (block: a content / status write needs one of each), envset (block, no
+#                           git word, no strike: DEVFW_CONFIG / DEVFW_CORE_DIR set or unset); `#` lines are comments
 # A latched session (<state>/latch/<session>) blocks every hit, and any command naming bin/merge. Strikes (controller
 # ruling): a block counts one only for a merge form or a ref write (TW_STRIKE_WORDS below, and the API form
 # repos/<anything>/git/refs; a plain read of .git/refs blocks without one). The second strike in a session latches
@@ -85,17 +86,17 @@ _tw_words block.words block
 echo bin/merge >> "$TW/all.f"; FE+=$'bin/merge\n'
 _tw_verbs() {
   local l t p all=""
-  local -A e=([always]="" [merge]="" [cspath]="" [csflag]="")
+  local -A e=([always]="" [merge]="" [cspath]="" [csflag]="" [envset]="")
   while IFS= read -r l || [ -n "$l" ]; do
     l="${l//$'\r'/}"
     [[ "$l" != "#"* ]] || continue      # a comment
     [[ "$l" == *" "* ]] || continue     # blank, or a tag with no pattern
     t="${l%% *}"; p="${l#* }"
     [ -n "$p" ] || continue             # an empty pattern is not a rule
-    case "$t" in always|merge|cspath|csflag) ;; *) continue ;; esac   # an unknown tag is not a rule
+    case "$t" in always|envset|merge|cspath|csflag) ;; *) continue ;; esac   # an unknown tag is not a rule
     e[$t]+="$p"$'\n'; all+="$p"$'\n'
   done < "$WORDS/verbs.ere"
-  for t in always merge cspath csflag; do printf '%s' "${e[$t]}" > "$TW/e.$t"; done
+  for t in always envset merge cspath csflag; do printf '%s' "${e[$t]}" > "$TW/e.$t"; done
   printf '%s' "$all" > "$TW/all.e"
   printf '%s%s' "$FE" "$all" > "$TW/all.fe"   # the gate: every word (as an ERE: a `.` only widens it) and every pattern
 }
@@ -166,7 +167,10 @@ _tw_match() {
       [ -n "$WORD" ] || _tw_f "$TW/block" || _tw_e "$TW/e.cspath" || true
     fi
   fi
-  if [ "$KIND" = none ]; then WORD=""; ! _tw_g -F -q -e 'bin/merge' "$TW/norm" || BINM=1; fi
+  # envset (final review C2, defence in depth): setting, exporting or unsetting the config / core-dir variables blocks
+  # with no git word and no strike. Tried last, so a merge form in the same text keeps its strike and merge line.
+  if [ "$KIND" = none ] && _tw_e "$TW/e.envset"; then KIND=block; fi
+  if [ "$KIND" = none ]; then WORD="";! _tw_g -F -q -e 'bin/merge' "$TW/norm" || BINM=1; fi
   printf '%s\n%s\n%s\n%s\n%s\n' "$KIND" "$STRIKE" "$BINM" "$MERGE" "$WORD" > "$TW/result"
 }
 export TW; export -f _tw_g _tw_trim _tw_f _tw_e _tw_has _tw_hasf _tw_match

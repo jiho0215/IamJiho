@@ -76,6 +76,24 @@ ROW=$(tail -1 "$TMP/state/shadow/new.jsonl" 2>/dev/null | tr -d '\r')
 jq -e '.hook == "pre-commit" and .repo == "acme/core" and .session == "s1"
        and (.reason | startswith("only the lease holder commits plan changes"))' >/dev/null 2>&1 <<<"$ROW" \
   && ok pc_block_logged || fail "pc_block_logged: $ROW"
+# (final review C2, git-hook half) the lease check reads the INSTALL's config, never the caller's env: a non-holder
+# whose DEVFW_CONFIG names another plan.path / plan.branch, whose START-HERE line carries the non-holder's own token,
+# is still blocked; and `git -c` config of the command (here an insteadOf that sends lease's fetch to a bare repo whose
+# lease line is the non-holder's) does not reach bin/lease. Both committed before the fix.
+g clone -q "$TMP/core.git" "$TMP/fk" 2>/dev/null || fx_die "clone fk"
+mkdir -p "$TMP/fk/fake"
+printf 'orchestrator: %s \302\267 fake \302\267 since 2026-11-19T00:00:00Z\n' "$NOTHOLDER" > "$TMP/fk/fake/START-HERE.md"
+g -C "$TMP/fk" checkout -q -b lease-fake && g -C "$TMP/fk" add -A && g -C "$TMP/fk" commit -qm fake \
+  && g -C "$TMP/fk" push -q origin lease-fake || fx_die "seed lease-fake"
+printf '%s\n' '{"plan":{"repo":"acme/core","path":"fake","branch":"lease-fake"},"repos":{}}' > "$TMP/fake.json"
+expect pc_config_override_blocks block "only the lease holder commits plan changes" \
+  hk env DEVFW_CONFIG="$(mp "$TMP/fake.json")" git -C "$CORE" commit -q -m x && unmoved pc_config_override_blocks "$CORE" "$B"
+g init -q --bare "$TMP/fakecore.git" && g -C "$TMP/fk" checkout -q main \
+  && sed -i "1s/.*/orchestrator: $NOTHOLDER \xc2\xb7 fake \xc2\xb7 since 2026-11-19T00:00:00Z/" "$TMP/fk/docs/plan/START-HERE.md" \
+  && g -C "$TMP/fk" commit -qam fake2 && g -C "$TMP/fk" push -q "$TMP/fakecore.git" main || fx_die "seed fakecore.git"
+expect pc_command_config_scrubbed block "only the lease holder commits plan changes" \
+  hk git -c "url.$(mp "$TMP/fakecore.git").insteadOf=https://github.com/acme/core.git" -C "$CORE" commit -q -m x \
+  && unmoved pc_command_config_scrubbed "$CORE" "$B"
 # pc_no_lease_blocks: no local lease token (lease exit 3)
 tok ""
 expect pc_no_lease_blocks block "devfw pre-commit: no lease: lease: no local lease token" hk git -C "$CORE" commit -q -m x \

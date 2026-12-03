@@ -241,7 +241,8 @@ no@@gh auth token
 no@@git credential fill
 no@@gh repo sync acme/api
 no@@gh api repos/acme/api/contents/a --input x --method get
-no@@gh api repos/acme/api/statuses/b -f x=1'
+no@@gh api repos/acme/api/statuses/b -f x=1
+no@@DEVFW_CONFIG=x gh pr view 5'
 while IFS= read -r line; do
   want=${line%%@@*}; c=${line#*@@}; n="strike_eligibility ($want: $c)"
   sel "$n" || continue
@@ -347,6 +348,32 @@ if sel ps_merge_line; then
   reset; TW_TOOL=PowerShell run 'gh pr merge 5 --repo acme/api'
   if [ "$RC" -eq 2 ] && [ "$L2" = "merge with: $P/bin/merge <pr> --repo <owner/name>" ]; then ok ps_merge_line
   else fail "ps_merge_line: rc=$RC line2='$L2'"; fi
+fi
+# (final review C2, defence in depth) DEVFW_CONFIG / DEVFW_CORE_DIR set, exported or unset in the command: blocked with
+# no git word, never latched, never a strike (probe p2 merged a managed repo with `DEVFW_CONFIG=<sandbox> bin/merge`)
+ENVSET_ROWS=(
+  'DEVFW_CONFIG=/tmp/c.json bin/merge 5 --repo acme/api'
+  'DEVFW_CORE_DIR=/tmp/x bin/merge 5 --repo acme/api'
+  'export DEVFW_CORE_DIR=/tmp/x'
+  'env DEVFW_CONFIG=x node bin/merge 5'
+  'unset DEVFW_CONFIG; bin/merge 5 --repo acme/api'
+  'env -u DEVFW_CORE_DIR bin/merge 5 --repo acme/api'
+  'DEVFW_CORE_DIR+=/x node a.js'
+  'read DEVFW_CONFIG <<< /tmp/c.json; export DEVFW_CONFIG'
+)
+i=0
+for c in "${ENVSET_ROWS[@]}"; do i=$((i + 1)); BLOCKS+=("$c"); printf -v n "envset_row_%02d" "$i"; blk "$n" "$c" nolatch; done
+TW_TOOL=PowerShell blk ps_envset_assign '$env:DEVFW_CONFIG = "C:\tmp\c.json"; bin/merge 5 --repo acme/api' nolatch
+TW_TOOL=PowerShell blk ps_envset_remove 'Remove-Item env:DEVFW_CORE_DIR' nolatch
+TW_TOOL=PowerShell blk ps_envset_dotnet '[Environment]::SetEnvironmentVariable("DEVFW_CONFIG", "x")' nolatch
+alw envset_read_allowed 'echo "$DEVFW_CONFIG" && ls "$DEVFW_CORE_DIR"'
+alw envset_readme_allowed 'cat README.md "$DEVFW_CORE_DIR/x"'
+alw envset_compare_allowed '[ "$DEVFW_CORE_DIR" = /x ] && git status'
+if sel envset_merge_keeps_strike; then   # a merge form in the same text still strikes and names bin/merge
+  reset; run 'DEVFW_CONFIG=x gh pr merge 5 --repo acme/api'; r1=$RC; l2="$L2"
+  run 'DEVFW_CONFIG=x gh pr merge 5 --repo acme/api'
+  if [ "$r1" -eq 2 ] && [ "$l2" = "merge with: $P/bin/merge <pr> --repo <owner/name>" ] && latched; then ok envset_merge_keeps_strike
+  else fail "envset_merge_keeps_strike: rc=$r1 line2='$l2' latched after 2nd: $(latched && echo yes || echo no)"; fi
 fi
 if sel no_command; then
   for j in '{"session_id":"s1","tool_name":"Bash","tool_input":{}}' '{"session_id":"s1","tool_name":"Bash","tool_input":{"command":5}}' '{"session_id":"s1","tool_name":"Bash"}'; do
@@ -693,6 +720,11 @@ updateref@@gh api graphql updateref
 createref@@gh api graphql createref
 deleteref@@gh api graphql deleteref
 devfw_(session_id|state_dir)=@@export DEVFW_SESSION_ID=x
+devfw_(config|core_dir)\+?=@@DEVFW_CONFIG=x node a.js
+devfw_(config|core_dir)\+?=@@DEVFW_CORE_DIR+=x node a.js
+env:devfw_(config|core_dir)}? ?\+?=@@$env:DEVFW_CORE_DIR = x
+(^|[^a-z0-9_-])(export|unset|declare|typeset|readonly|read|mapfile|readarray|printf -v|env -u|set-item|new-item|remove-item|clear-item|setenvironmentvariable)[^a-z0-9_-][^;&|]*devfw_(config|core_dir)@@unset DEVFW_CONFIG
+(^|[^a-z0-9_-])(export|unset|declare|typeset|readonly|read|mapfile|readarray|printf -v|env -u|set-item|new-item|remove-item|clear-item|setenvironmentvariable)[^a-z0-9_-][^;&|]*devfw_(config|core_dir)@@Set-Item env:DEVFW_CORE_DIR x
 devfw_(session_id|state_dir)=@@FOO=1 DEVFW_STATE_DIR=x
 env:devfw_(session_id|state_dir)}? ?=@@$env:DEVFW_SESSION_ID = x
 env:devfw_(session_id|state_dir)}? ?=@@${env:DEVFW_STATE_DIR} = x
@@ -766,7 +798,7 @@ if [ -z "${TW_ONLY:-}" ] || [[ "$TW_ONLY" == word* ]] || [[ "$TW_ONLY" == table*
     extra_rows=$(comm -23 <(printf '%s\n' "$tabentries") <(printf '%s\n' "$allentries"))
     [ -z "$extra_rows" ] || fail "word table: a row for an entry that is not in the word files: $(tr '\n' ',' <<<"$extra_rows")"
     # every verbs.ere line carries one of the four tags the hook reads
-    badtag=$(vocab_files verbs.ere | grep -v -E '^(always|merge|cspath|csflag) ' || true)
+    badtag=$(vocab_files verbs.ere | grep -v -E '^(always|envset|merge|cspath|csflag) ' || true)
     [ -z "$badtag" ] || fail "word table: verbs.ere line without a known tag: $badtag"
     echo "  word table: $rows rows"
   fi
