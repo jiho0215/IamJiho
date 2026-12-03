@@ -100,6 +100,11 @@ LATCH_ROWS=(
   'git push --no-`verify` origin x'
   $'env \t  -i git push'
   "git push --no-v${CR}erify origin x"   # a CR inside a word: only the CR strip (not a Windows awk's own CRLF handling) catches it
+  # (final review M2)
+  'DEVFW_SESSION_ID+=x git push origin t/1-x'
+  'read DEVFW_SESSION_ID <<< x; git push origin t/1-x'
+  'mapfile -t DEVFW_STATE_DIR < f; git push'
+  'Set-Item env:DEVFW_SESSION_ID x'
 )
 for k in 13 15 19; do [[ "${LATCH_ROWS[$k]}" == *"$CR"* ]] || fail "setup: latch row $((k + 1)) lost its CR (the row would be vacuous)"; done
 i=0
@@ -742,15 +747,19 @@ enablepullrequestautomerge@@gh api graphql enablepullrequestautomerge
 updateref@@gh api graphql updateref
 createref@@gh api graphql createref
 deleteref@@gh api graphql deleteref
-devfw_(session_id|state_dir)=@@export DEVFW_SESSION_ID=x
+devfw_(session_id|state_dir)\+?=@@export DEVFW_SESSION_ID=x
 devfw_(config|core_dir)\+?=@@DEVFW_CONFIG=x node a.js
 devfw_(config|core_dir)\+?=@@DEVFW_CORE_DIR+=x node a.js
 env:devfw_(config|core_dir)}? ?\+?=@@$env:DEVFW_CORE_DIR = x
 (^|[^a-z0-9_-])(export|unset|declare|typeset|readonly|read|mapfile|readarray|printf -v|env -u|set-item|new-item|remove-item|clear-item|setenvironmentvariable)[^a-z0-9_-][^;&|]*devfw_(config|core_dir)@@unset DEVFW_CONFIG
 (^|[^a-z0-9_-])(export|unset|declare|typeset|readonly|read|mapfile|readarray|printf -v|env -u|set-item|new-item|remove-item|clear-item|setenvironmentvariable)[^a-z0-9_-][^;&|]*devfw_(config|core_dir)@@Set-Item env:DEVFW_CORE_DIR x
-devfw_(session_id|state_dir)=@@FOO=1 DEVFW_STATE_DIR=x
-env:devfw_(session_id|state_dir)}? ?=@@$env:DEVFW_SESSION_ID = x
-env:devfw_(session_id|state_dir)}? ?=@@${env:DEVFW_STATE_DIR} = x
+devfw_(session_id|state_dir)\+?=@@FOO=1 DEVFW_STATE_DIR=x
+devfw_(session_id|state_dir)\+?=@@DEVFW_SESSION_ID+=x git push origin t/1-x
+(^|[^a-z0-9_-])(read|mapfile|readarray|printf -v|set-item|new-item|remove-item|clear-item|setenvironmentvariable)[^a-z0-9_-][^;&|]*devfw_(session_id|state_dir)@@read DEVFW_SESSION_ID <<< x; git push origin t/1-x
+(^|[^a-z0-9_-])(read|mapfile|readarray|printf -v|set-item|new-item|remove-item|clear-item|setenvironmentvariable)[^a-z0-9_-][^;&|]*devfw_(session_id|state_dir)@@printf -v DEVFW_STATE_DIR %s /tmp/s
+(^|[^a-z0-9_-])(read|mapfile|readarray|printf -v|set-item|new-item|remove-item|clear-item|setenvironmentvariable)[^a-z0-9_-][^;&|]*devfw_(session_id|state_dir)@@Remove-Item env:DEVFW_SESSION_ID
+env:devfw_(session_id|state_dir)}? ?\+?=@@$env:DEVFW_SESSION_ID = x
+env:devfw_(session_id|state_dir)}? ?\+?=@@${env:DEVFW_STATE_DIR} = x
 (unset|-u) [^;&|]*devfw_(session_id|state_dir)@@unset DEVFW_SESSION_ID
 (unset|-u) [^;&|]*devfw_(session_id|state_dir)@@env -u DEVFW_STATE_DIR bash
 (^|[^a-z0-9_-])pr( +-[^ ]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[^ ]+)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr merge 5 --repo acme/api --squash
