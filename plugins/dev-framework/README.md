@@ -358,9 +358,10 @@ the command.
      cannot remove this. Git hooks have no such timeout.
    - Git run from interpreter code started by a command with no `git` word is not checked by `git-hooks-verify.sh`
      (the git hooks still run, given the env).
-   - When `git-hooks-verify.sh`'s bounded `git rev-parse --is-inside-work-tree` does not answer `true` for any reason
-     other than a timeout (an infrastructure error from `hook_net` included), the directory reads as no work tree and
-     check 5 (the effective `core.hooksPath`) is skipped.
+   - When `git-hooks-verify.sh`'s bounded `git rev-parse --is-inside-work-tree` runs and does not answer `true` (a
+     directory outside a work tree, or git failing there), the directory reads as no work tree and check 5 (the
+     effective `core.hooksPath`) is skipped. A timeout, and `hook_net`'s own infrastructure failure (exit 125, no temp
+     file), block instead (row `vf_revparse_infra_error_blocks`).
 7. **Legacy guards in shadow mode** until the legacy Bash guards are removed: `push-guard.sh`, `claim-guard.sh`,
    `merge-gate-hook.sh` and the Bash half of `plan-edit-guard.sh` log (`<state>/shadow/legacy.jsonl`) and allow while
    `hooks.legacyGuards` is `shadow` (the default). Setting it to `block` makes them block again.
@@ -381,10 +382,34 @@ the command.
    - `bin/claim` when the base moves between its fetch and its push: `pre-push` recognises the claim push only while its
      parent is still a branch tip on the remote, so the push is refused and `bin/claim` exits 1 ("push failed"); retry.
    - A session latched by a word that appeared for an honest reason: the owner runs `bin/unlatch <session>`.
+   - Any branch under `t/` whose name is not all lowercase, issue number or not (`t/Notes`), and on a case-sensitive
+     file system any `T/...` branch: "branch names under t/ must be lowercase (<name>); use <lowercase name>"
+     (`gk_t_evidence`); rename the branch.
+   - A plan repo whose remote URL is an `insteadOf` alias (`gh:acme/core`, a shorthand that is not one of the GitHub URL
+     forms): `pre-push` rule 5b cannot tell that remote names the plan repo, so its tracking refs are not subtracted
+     from the pushed range, and a push that merely carries commits already on the plan repo meets the lease check
+     ("plan change in pushed range: ..."). Set that remote's URL to the full GitHub URL.
+   - `hooks.pushGuard.allowForce: true` and a force-push to the plan repo whose remote tip this repo does not have: rule 5b
+     cannot subtract an unknown commit, so even the lease holder is blocked ("cannot list the pushed range (git log exit
+     128)"); `git fetch` the remote first.
 10. **Local evidence and repo identity.** Local claim evidence is forgeable (`git update-ref refs/remotes/...`).
     `pre-push` is the authority; `pre-commit` and plan-change checks that read local evidence are advisory. A renamed or
-    transferred managed repo typed by its OLD name misses the config lookup, so the merge counts as unmanaged and is
-    ungated.
+    transferred repo: `bin/merge` classifies by the name typed AND by the canonical owner/name in the PR's url (from the
+    `gh pr view` it already runs), so a managed repo typed by an OLD name is still gated (row `mg_i4_old_name_still_gated`).
+    The reverse is still open: when the CONFIG holds the old name and the new name is typed, neither name is in the
+    config, so the merge counts as unmanaged and is ungated (stderr notes nothing, since typed and canonical agree);
+    update `orchestrator.json` when a managed repo is renamed. The git hooks have the same miss once the remote URL
+    names the new repo.
+    The git hooks recognise a managed repo's URL in any spelling GitHub serves (`bin/_scope.sh` `scope_slug`: the
+    host and scheme in any case, `http` or `https`, any port, an optional user, `ssh.github.com` for SSH over 443,
+    `.git` in any case; rows `gl_scope_slug_spellings` and `pp_default_via_url_spelling`). **An SSH host alias is not
+    recognised**: with `git@github-work:acme/api.git` (a `Host github-work` entry in `~/.ssh/config`) as the URL, the
+    repo reads as unmanaged and every git-hook rule is off for it. Use a real GitHub host name in managed remotes.
+    The shims run `bash -p` through `#!/usr/bin/env -S bash -p` (Git for Windows drops the argument of
+    `#!/bin/bash -p`, and a `/bin/sh` stage that re-executes `bash -p` is itself switched off by `SHELLOPTS=noexec`;
+    both measured), so `BASH_ENV`, `SHELLOPTS` and exported functions do not reach the rules (rows
+    `pp_bash_env_ignored`, `pp_exported_function_ignored`, `pp_shellopts_noexec_ignored`). A `bash`, `awk` or `git`
+    planted earlier on `PATH` still does (the item-3 class).
 11. **Web merges** (GitHub UI, API outside Claude's Bash tool) never pass `bin/merge`; they are found after the fact by
     `bin/reconcile --detect`, check D2 `gate-less-merge` (`lib/detect.js`; code repos only: plan-repo merges are
     lease-decided and carry no status), and by `bin/reconcile --post-merge`.
@@ -430,7 +455,7 @@ the command.
 | **GATE 1** — Freeze doc approval | End of Phase 3 | User approves by category | Auto-approve with audit | Freeze doc status: APPROVED |
 | **GATE 2** — Final approval | End of Phase 7 | User confirms | Always user-interactive | `pipeline-complete.md` marker |
 
-Between gates, `freeze-gate.sh` blocks `src/**` edits. After GATE 2, `push-guard.sh` allows `git push`.
+Between gates, `freeze-gate.sh` blocks `src/**` edits. After GATE 2 the git `pre-push` hook decides a push (`push-guard.sh` is shadow-only, fail-open item 7); merges go through `bin/merge`.
 
 ## Config
 
