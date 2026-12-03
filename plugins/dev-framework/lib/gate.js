@@ -162,7 +162,7 @@ function currentPlanHashes(coreDir, config) {
   return planHashes(coreDir, ref, config);
 }
 
-function evaluate({ gh, config, coreDir, repo, pr, env = process.env, hashes }) {
+function evaluate({ gh, config, coreDir, repo, pr, env = process.env, hashes, expectHead }) {
   const entry = Object.values(config.repos || {}).find((r) => r.github === repo);
   if (!entry) throw new ConfigError(`repo ${repo} is not in the config's repos`);
   const prObj = gh.api('GET', `repos/${repo}/pulls/${pr}`);
@@ -178,7 +178,13 @@ function evaluate({ gh, config, coreDir, repo, pr, env = process.env, hashes }) 
   const loadIssue = (n) => gh.api('GET', `repos/${config.plan.repo}/issues/${n}`);
   const headRef = prObj.head && prObj.head.ref;
 
+  // expectHead (--head, final review M11): the head the caller pinned (bin/merge's headRefOid, the commit it records the
+  // status on and merges with --match-head-commit). The PR is judged only while its head is still that commit, so an
+  // H1 -> H2 -> H1 sequence cannot have the gate judge H2 while bin/merge records and merges H1.
+  const pinned = !expectHead ? {}
+    : { head: head === expectHead ? [] : [`head: the PR head is now ${String(head).slice(0, 7)}, not the pinned ${String(expectHead).slice(0, 7)}; run bin/merge again`] };
   const parts = {
+    ...pinned,
     ci: checkCi({ repoConfig: entry, runs, statuses, evidence }),
     cites: [
       ...checkCites({ body, planRepo: config.plan.repo, hashes: current, coreDir, config, loadComments }),
@@ -198,17 +204,19 @@ function evaluate({ gh, config, coreDir, repo, pr, env = process.env, hashes }) 
 }
 
 function parseArgs(argv) {
-  const o = { coreDir: '', repo: '', pr: 0 };
+  const o = { coreDir: '', repo: '', pr: 0, head: '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--core-dir') o.coreDir = argv[++i];
     else if (a === '--repo') o.repo = argv[++i];
     else if (a === '--pr') o.pr = Number(argv[++i]);
+    else if (a === '--head') o.head = String(argv[++i] || '');
     else throw new ConfigError(`unknown argument: ${a}`);
   }
   if (!o.coreDir) throw new ConfigError('--core-dir is required');
   if (!/^[\w.-]+\/[\w.-]+$/.test(o.repo)) throw new ConfigError('--repo <owner/name> is required');
   if (!Number.isInteger(o.pr) || o.pr <= 0) throw new ConfigError('--pr <number> is required');
+  if (o.head !== '' && !/^[0-9a-f]{4,64}$/i.test(o.head)) throw new ConfigError('--head must be a commit sha');
   return o;
 }
 
@@ -216,7 +224,7 @@ function run({ argv, gh, env = process.env }) {
   try {
     const o = parseArgs(argv);
     const config = loadConfig({ coreDir: o.coreDir, env });
-    const result = evaluate({ gh, config, coreDir: o.coreDir, repo: o.repo, pr: o.pr, env });
+    const result = evaluate({ gh, config, coreDir: o.coreDir, repo: o.repo, pr: o.pr, env, expectHead: o.head || undefined });
     return { exitCode: result.pass ? 0 : 6, result };
   } catch (e) {
     if (e instanceof ConfigError || e instanceof PlanError) return { exitCode: 2, result: { error: e.message } };

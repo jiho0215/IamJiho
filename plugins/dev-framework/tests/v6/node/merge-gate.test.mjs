@@ -269,3 +269,23 @@ test('gate_real_failing_status_still_refuses_next_to_own', () => {
   assert.equal(result.checks.ci, false);
   assert.ok(result.reasons.some((r) => /ci\/build/.test(r)), JSON.stringify(result.reasons));
 });
+
+// final review M11: --head <sha> pins the commit the caller (bin/merge) will record and merge. The PR is judged only
+// while its head is that commit; any other head refuses with the head reason first. Without --head nothing changes
+// (no `head` check key).
+test('gate_head_pinned', () => {
+  const c = core();
+  const r = routes({ prBody: body(c) });
+  const at = (argv) => { const { gh } = fakeGh(r); return run({ argv: ['--core-dir', c.dir, '--repo', 'acme/api', '--pr', '50', ...argv], gh, env: {} }); };
+  const same = at(['--head', 'abc123']);
+  assert.equal(same.exitCode, 0, JSON.stringify(same.result));
+  assert.equal(same.result.checks.head, true);
+  const moved = at(['--head', 'ffff111']);
+  assert.equal(moved.exitCode, 6);
+  assert.equal(moved.result.checks.head, false);
+  assert.equal(moved.result.reasons[0], 'head: the PR head is now abc123, not the pinned ffff111; run bin/merge again');
+  const none = at([]);
+  assert.equal(none.exitCode, 0);
+  assert.ok(!('head' in none.result.checks));
+  assert.equal(at(['--head', 'not-a-sha']).exitCode, 2);
+});

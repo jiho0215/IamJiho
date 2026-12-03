@@ -1,6 +1,7 @@
 'use strict';
-// bin/merge: the one way to merge into a managed default branch. Runs the gate, records the devfw/merge-gate
-// status on the head it judged, then merges pinned to that head (--match-head-commit). Never --auto, never --admin.
+// bin/merge: the one way to merge into a managed default branch. Reads the PR's head once (headRefOid), runs the gate
+// pinned to it (--head: the gate refuses when the PR's head is any other commit, final review M11), records the
+// devfw/merge-gate status on it, then merges pinned to it (--match-head-commit). Never --auto, never --admin.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -170,7 +171,7 @@ function run({ argv, gh, env = process.env, exec = defaultExec, gate = require('
     if (lease.status !== 0) return fail(1, `lease check failed (exit ${lease.status}): ${firstLine(lease.stderr)}`);
   } else if (entry) {
     let g;
-    try { g = gate.run({ argv: ['--core-dir', core, '--repo', repo, '--pr', pr], gh, env: childEnv(env, inst) }); } catch (e) {
+    try { g = gate.run({ argv: ['--core-dir', core, '--repo', repo, '--pr', pr, '--head', sha], gh, env: childEnv(env, inst) }); } catch (e) {
       return fail(1, `merge-gate could not run: ${e.message}`);
     }
     if (g.exitCode === 6) {

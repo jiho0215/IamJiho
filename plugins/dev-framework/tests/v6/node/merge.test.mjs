@@ -137,7 +137,7 @@ test('mg_gate_passes_order', () => {
   assert.equal(out.exitCode, 0);
   assert.deepEqual(out.result, { merged: true, sha: SHA });
   assert.deepEqual(kinds(calls), ['gh:pr view', `api:repos/acme/api/statuses/${SHA}`, 'gh:pr merge']);
-  assert.deepEqual(gateLog, [['--core-dir', hkCore, '--repo', 'acme/api', '--pr', '5']]);
+  assert.deepEqual(gateLog, [['--core-dir', hkCore, '--repo', 'acme/api', '--pr', '5', '--head', SHA]]); // --head: the pinned head (final review M11)
   const post = calls[1];
   assert.deepEqual(post.args.slice(0, 4), ['api', '-X', 'POST', `repos/acme/api/statuses/${SHA}`]);
   assert.deepEqual(post.body, { state: 'success', context: 'devfw/merge-gate', description: 'passed by bin/merge' });
@@ -276,7 +276,7 @@ test('mg_case_code_repo_gets_gate', () => {
   // Passing gate: every later call, and the gate argv, uses the config's canonical spelling.
   const b = go(['5', '--repo', 'ACME/Api']);
   assert.equal(b.out.exitCode, 0);
-  assert.deepEqual(b.gateLog, [['--core-dir', b.hkCore, '--repo', 'acme/api', '--pr', '5']]);
+  assert.deepEqual(b.gateLog, [['--core-dir', b.hkCore, '--repo', 'acme/api', '--pr', '5', '--head', SHA]]);
   assert.deepEqual(kinds(b.calls), ['gh:pr view', 'api:repos/acme/api/statuses/' + SHA, 'gh:pr merge']);
   assert.deepEqual(b.calls[2].args, ['pr', 'merge', '5', '--repo', 'acme/api', '--squash', '--match-head-commit', SHA]);
 });
