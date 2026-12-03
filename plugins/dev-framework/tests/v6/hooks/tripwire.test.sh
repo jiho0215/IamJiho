@@ -134,6 +134,14 @@ NOLATCH_ROWS=(
   'gh repo sync acme/api --force'
   'cat .git/config'
   'gh auth token'
+  # (final review I1) non-literal PR number and repo segments
+  'PR=5; gh api -X PUT repos/acme/api/pulls/$PR/merge'
+  'gh api -X PUT "repos/{owner}/{repo}/pulls/${PR}/merge"'
+  'gh api repos/{owner}/{repo}/merges -f base=main -f head=x'
+  # (final review I5) attached flag spellings of a content / status write
+  'gh api -XPUT repos/acme/api/contents/README.md -fmessage=x -fcontent=eA== -fbranch=main'
+  'gh api repos/acme/api/statuses/abc123 -fstate=success -fcontext=ci/build'
+  'gh api -X=PUT repos/acme/api/contents/a --input f'
 )
 i=0
 for c in "${NOLATCH_ROWS[@]}"; do
@@ -233,6 +241,9 @@ yes@@cat .git/refs/heads/main; gh api repos/acme/api/git/refs/heads/main
 yes@@gh api -X PATCH repos/$GITHUB_REPOSITORY/git/refs/heads/main -f sha=1
 yes@@gh api repos/$R/git/refs/heads/main
 yes@@gh api repos/o/r//git/refs/heads/main
+yes@@PR=5; gh api -X PUT repos/acme/api/pulls/$PR/merge
+yes@@gh api repos/{owner}/{repo}/merges -f base=main -f head=x
+no@@gh api repos/acme/api/statuses/abc123 -fstate=success
 no@@cat repos/acme/api/.git/refs/heads/main
 no@@cat .git/refs/heads/main
 no@@ls .git/refs/tags
@@ -293,6 +304,8 @@ ALLOW_ROWS=(
   'git push origin feature/merge-x'
   'grep -rn hooksPath plugins/'
   'gh api repos/acme/api/contents/README.md'
+  'gh api repos/{owner}/{repo}/pulls/5 --jq .mergeable'
+  'gh api repos/acme/api/statuses/abc123 --jq .[0].state'
   'bin/claim 5 x --repo-dir . --base main --core-dir "$DEVFW_CORE_DIR"'
   'git status'
   'ls -la'
@@ -736,15 +749,19 @@ env:devfw_(session_id|state_dir)}? ?=@@${env:DEVFW_STATE_DIR} = x
 (unset|-u) [^;&|]*devfw_(session_id|state_dir)@@env -u DEVFW_STATE_DIR bash
 (^|[^a-z0-9_-])pr( +-[^ ]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[^ ]+)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr merge 5 --repo acme/api --squash
 (^|[^a-z0-9_-])pr( +-[^ ]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[^ ]+)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr -R acme/api merge 5
-pulls/[0-9]+/merge([^a-z0-9_-]|$)@@gh api repos/acme/api/pulls/5/merge
-repos/[a-z0-9_.-]+/[a-z0-9_.-]+/merges([^a-z0-9_-]|$)@@gh api repos/acme/api/merges
+pulls/[^ /]+/merge([^a-z0-9_-]|$)@@gh api repos/acme/api/pulls/5/merge
+repos/[^ /]+/[^ /]+/merges([^a-z0-9_-]|$)@@gh api repos/acme/api/merges
+repos/[^ /]+/[^ /]+/merges([^a-z0-9_-]|$)@@gh api repos/{owner}/{repo}/merges
+pulls/[^ /]+/merge([^a-z0-9_-]|$)@@gh api repos/acme/api/pulls/$PR/merge
 /contents/@@gh api repos/acme/api/contents/a --input x --method get@@--input+--method
 /statuses/@@gh api repos/acme/api/statuses/b --input x --method get@@--input+--method
--x put@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b -X PUT@@/contents/+/statuses/
--x post@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b -X POST@@/contents/+/statuses/
--x delete@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b -X DELETE@@/contents/+/statuses/
+-x ?=?put@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b -X PUT@@/contents/+/statuses/
+-x ?=?put@@gh api -XPUT repos/acme/api/contents/a repos/acme/api/statuses/b@@/contents/+/statuses/
+-x ?=?post@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b -X POST@@/contents/+/statuses/
+-x ?=?delete@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b -X DELETE@@/contents/+/statuses/
 --method@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b --method patch@@/contents/+/statuses/
-[ ]-f[ ]@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b -f x=1@@/contents/+/statuses/
+(^| )-f@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b -f x=1@@/contents/+/statuses/
+(^| )-f@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b -fmessage=x@@/contents/+/statuses/
 --field@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b --field x=1@@/contents/+/statuses/
 --raw-field@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b --raw-field x=1@@/contents/+/statuses/
 --input@@gh api repos/acme/api/contents/a repos/acme/api/statuses/b --input f@@/contents/+/statuses/'

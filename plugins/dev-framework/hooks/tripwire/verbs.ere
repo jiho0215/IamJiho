@@ -10,15 +10,19 @@ always (unset|-u) [^;&|]*devfw_(session_id|state_dir)
 # and at most FIVE space-separated value-bearing ones (`{0,5}`, fenced by the row merge_five_value_flags). Known residual:
 # a 6th space-separated value-bearing flag before `merge` is not matched, so that merge is open in this text check.
 merge (^|[^a-z0-9_-])pr( +-[^ ]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[^ ]+)*){0,5} +merge([^a-z0-9_-]|$)
-merge pulls/[0-9]+/merge([^a-z0-9_-]|$)
-merge repos/[a-z0-9_.-]+/[a-z0-9_.-]+/merges([^a-z0-9_-]|$)
+# (final review I1) any non-blank PR and repo segments: `$PR`, `${PR}`, `{owner}/{repo}` (gh's own placeholders); the
+# `/merge(s)` suffix keeps reads of other paths out.
+merge pulls/[^ /]+/merge([^a-z0-9_-]|$)
+merge repos/[^ /]+/[^ /]+/merges([^a-z0-9_-]|$)
+# (final review I5) a content / status write: one path and one flag; the flags in any attached spelling
+# (`-XPUT`, `-X=PUT`, `-fmessage=x`, `-Fstate=success`).
 cspath /contents/
 cspath /statuses/
-csflag -x put
-csflag -x post
-csflag -x delete
+csflag -x ?=?put
+csflag -x ?=?post
+csflag -x ?=?delete
 csflag --method
-csflag [ ]-f[ ]
+csflag (^| )-f
 csflag --field
 csflag --raw-field
 csflag --input
