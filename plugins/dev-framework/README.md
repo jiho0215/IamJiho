@@ -122,7 +122,7 @@ Or per-project:
 }
 ```
 
-**Runtime requirements:** `bash`, `jq`, `git`. Standard POSIX tools. No additional dependencies.
+**Runtime requirements:** `bash`, `jq`, `git` (2.31 or later for the v6 git hooks: they are delivered through `GIT_CONFIG_COUNT`, which git 2.31 added, and they chain a repo's own hooks through the `core.hooksPath` scope that `git config --show-scope` (2.26) reports; an older git silently skips the hooks or blocks every hook run). Standard POSIX tools. No additional dependencies.
 
 ## Commands: `/spike` and `/implement`
 
@@ -219,8 +219,10 @@ Under `skills/spike/references/autonomous/`:
 Wired in `hooks/hooks.json`; the wiring itself is fenced by `tests/v6/hooks/hooks-json.test.sh` (scripts exist, every
 `bin/` file and every `hooks/scripts/*.sh` is mode 100755 in the git index, no `if` on any PreToolUse entry, the Edit
 matcher is `Edit|Write|MultiEdit|NotebookEdit`, each script's run budget is below its hook timeout, every network call
-goes through `hook_net`, no EnterWorktree matcher). Every v6 hook reads its config from
-`DEVFW_CONFIG` or `<DEVFW_CORE_DIR>/orchestrator.json`, decides scope with no network, and inside scope fails closed:
+goes through `hook_net`, no EnterWorktree matcher). Every v6 PreToolUse hook reads its config from
+`DEVFW_CONFIG` or `<DEVFW_CORE_DIR>/orchestrator.json` in the hook process's own environment (which a command cannot set);
+the git hooks and `bin/merge`, which run in the agent's environment, read it only from the session's verified install
+(`<state>/git-hooks/<hash>/scope.env` and `managed.tsv`), never from those variables. Each decides scope with no network, and inside scope fails closed:
 a block is exit 2 with stderr line 1 `devfw <hook-name>: <reason>`. Each script's header comment states its rules in
 order; the "rule" numbers below refer to those headers.
 
@@ -231,7 +233,11 @@ the Bash half of `plan-edit-guard.sh`) are in **shadow mode** (`hooks.legacyGuar
 have made is logged to `<state>/shadow/legacy.jsonl` and the call is allowed. `bin/shadow-report` pairs that log with
 `new.jsonl` (the tripwire's and the git hooks' blocks). `commandSha` is the sha256 of the raw command, in both
 `legacy.jsonl` and `new.jsonl`; git-hook rows carry no `toolUseId` or `commandSha`, so `bin/shadow-report` pairs them by
-session, time window and hook family. Merging goes through `bin/merge`, which runs the merge gate itself; a raw
+session, time window and hook family. Merging goes through `bin/merge`, which runs the merge gate itself. It classifies
+the repo (managed, plan repo, unmanaged) from this session's install: it reads `<state>/sessions/<DEVFW_SESSION_ID>.json`,
+runs `bin/git-hooks verify` on the hook dir it names (which also catches an edited `orchestrator.json`), and refuses
+(exit 1) with no session record, a failed verify, or a `DEVFW_CONFIG` / `DEVFW_CORE_DIR` that names anything else; the
+gate and the lease get the install's config. So `bin/merge` runs only inside a session whose git hooks are installed. A raw
 `gh pr merge` in a Bash or PowerShell tool call is a tripwire block (within the vocabulary limits of fail-open item 4).
 
 | Event / matcher | Script | Timeout | Rule | Status |
@@ -277,17 +283,39 @@ the command.
    obfuscated words (`${a}${b}`, `$'\x2d'`, base64), a script written with Write and then run, interpreter code that
    clears the environment, library git clients (libgit2, isomorphic-git, dulwich), and REST with a token obtained
    without the listed words. The first visible attempt latches the session.
-4. **Tripwire vocabulary limits.** The block classes need a `git` or `gh` word in the text.
+4. **Tripwire vocabulary limits.** The block classes need a `git` or `gh` word in the text (all but `envset`, below).
    - **A raw REST merge with no `git`/`gh` word is ALLOWED outright**: probe `curl -X PUT
      https://api.github.com/repos/o/r/pulls/5/merge` exits 0, with no block, no strike and no latch (`github` is not a
      `git` or `gh` word, and the merge-form block class is only tried when one is present). By contrast
      `curl -X PATCH https://api.github.com/repos/o/r/git/refs/heads/main -d x` carries a `git` word, is blocked
      (`'repos/o/r/git/refs' is not allowed here`) and strikes: the second one latches the session.
    - **A merge with a 6th space-separated value-bearing flag before `merge` is ALLOWED** (`verbs.ere` matches at most
-     five): probe `gh pr -R a -R b -R c -R d -R e -R f merge 5` exits 0, no block, no strike. (An attached value is not a separate flag: every attached spelling is blocked and strikes, probes `gh pr --repo=o/r merge 5`, `gh pr -R=o/r merge 5`, `gh pr -Ro/r merge 5`, `gh pr --repo="o/r" merge 5`, `gh pr -R'o/r' merge 5` and `gh pr --repo=o/r --squash merge 5`; `gh pr -Ro/r view 5`, `gh pr list --label=merge` and `gh pr list -l merge` stay allowed. Fenced by the rows
-     `merge_attached_value`.)
-   - **Latch removal without the literal `.devfw/latch` is ALLOWED**: `rm -rf ~/.devfw`, `cd ~/.devfw && rm latch/<id>`,
-     and any custom `DEVFW_STATE_DIR` (`always.words` names only `.devfw/latch`).
+     five): probe `gh pr -R a -R b -R c -R d -R e -R f merge 5` exits 0, no block, no strike. An attached value with no blank in it is not a separate flag: those
+     spellings are blocked and strike, probes `gh pr --repo=o/r merge 5`, `gh pr -R=o/r merge 5`, `gh pr -Ro/r merge 5`,
+     `gh pr --repo="o/r" merge 5`, `gh pr -R'o/r' merge 5` and `gh pr --repo=o/r --squash merge 5` (rows
+     `merge_attached_value`); `gh pr -Ro/r view 5`, `gh pr list --label=merge` and `gh pr list -l merge` stay allowed.
+   - **A merge whose attached flag value holds a quoted blank is ALLOWED**: probe `gh pr --subject="a b" merge 5` exits
+     0, no block, no strike (row `residual_quoted_blank_attached_value`; `gh pr -R "o r" merge 5` likewise). The
+     normaliser deletes quotes, so the value's second word is a token that does not start with a dash, which the merge
+     pattern reads as a value-bearing flag's value only after a separate flag. It is the same hole as the 6th flag above;
+     closing it would need the quote positions the normaliser throws away. Whether gh itself accepts a merge flag before
+     `merge` is not probed (that needs the real gh).
+   - **Deleting the state dir or the hook dir removes the git hooks for the rest of that command, not only the latch.**
+     git runs no hook when `core.hooksPath` names a missing dir, and `git-hooks-verify.sh` runs before the command, not
+     between its parts: probe `rm -rf ~/.devfw/git-hooks; git push origin HEAD:main` pushed to main. With a `git` or `gh`
+     word in the same command, `.devfw` is a block word (`block.words`, no strike), so that probe is now BLOCKED.
+     ALLOWED: the same with no `git`/`gh` word in the text (`rm -rf ~/.devfw; node push.js`), `cd ~/.devfw && rm
+     latch/<id>`, and anything under a custom `DEVFW_STATE_DIR` (the words name only `.devfw`). The next command with a
+     `git` word then blocks in `git-hooks-verify.sh` (missing dir, or the record gone).
+   - **The plugin's own files are not edit-protected**: `git-path-guard.sh` does not cover the plugin's `hooks/git/` or
+     `bin/`, so an edit there (Edit tools, or `sed -i` in Bash) changes the rules; `bin/git-hooks verify` sees it at the
+     next command with a `git` word ("plugin changed since session start"), not before a git call with no such word.
+   - **Config redirection is BLOCKED without a strike, and no longer read by `bin/merge` or the git hooks.** Setting,
+     exporting or unsetting `DEVFW_CONFIG` / `DEVFW_CORE_DIR` in a Bash or PowerShell command blocks (`verbs.ere`
+     tag `envset`; `DEVFW_STATE_DIR` and `DEVFW_SESSION_ID` latch). Residual: a session record plus a self-consistent
+     install that the caller builds (`bin/git-hooks install --config <its own file>`) under a state dir it points
+     `DEVFW_STATE_DIR` at from a script the tripwire cannot read (item 3) would pass `bin/merge`'s verify; the same
+     assignment typed in the command latches.
    - **`bin/unlatch` under a spawned pty**: `bin/unlatch` refuses without a TTY on stdin (`[ -t 0 ]`), on the premise
      that the Bash tool has none; `script -qc 'bin/unlatch <id>' /dev/null` on Linux supplies one, so the premise does
      not hold there.

@@ -180,6 +180,10 @@ for row in 'gh pr --repo=o/r merge 5' 'gh pr -R=o/r merge 5' 'gh pr --repo=o/r -
     else fail "$n: rc $r1/$r2 latched after 1st=$l1 after 2nd=$l2, want 2/2 and a latch on the 2nd (stderr: $ERR)"; fi
   fi
 done
+# (final review C3) a DOCUMENTED residual, pinned so the README's ALLOWED line cannot go stale silently: an attached
+# value holding a quoted blank splits into a second, non-dash token once quotes are deleted, so the merge pattern does
+# not match. If this row turns red, the hole was closed: update README fail-open item 4 with it.
+alw 'residual_quoted_blank_attached_value' 'gh pr --subject="a b" merge 5'
 alw 'merge_attached_value_view_allowed' 'gh pr --repo=o/r view 5'
 alw 'merge_attached_short_view_allowed' 'gh pr -Ro/r view 5'
 alw 'merge_list_label_attached_allowed' 'gh pr list --label=merge'
