@@ -14,7 +14,7 @@ In a fresh terminal where `claude` is logged in:
 
 ```bash
 rm -rf ~/devfw-env-probe
-claude --plugin-dir C:/Users/jiho0/repos/IamJiho.wt-v6/plugins/dev-framework/tests/v6/manual/env-probe
+claude --plugin-dir <abs path>/plugins/dev-framework/tests/v6/manual/env-probe
 ```
 
 Then type these prompts in order, and keep each output:
@@ -37,8 +37,8 @@ started with `CLAUDECODE` unset), not interactively. Bash access was limited to 
 
 | Probe | Result |
 |---|---|
-| P1 env reaches a Bash call | **pass**: all four vars present (`1`, `core.hooksPath`, `C:/Users/jiho0/devfw-env-probe/hooks-dir`, the session id) |
-| P2 git sees it | **pass**: `command	C:/Users/jiho0/devfw-env-probe/hooks-dir` |
+| P1 env reaches a Bash call | **pass**: all four vars present (`1`, `core.hooksPath`, `<abs path>/devfw-env-probe/hooks-dir`, the session id) |
+| P2 git sees it | **pass**: `command	<abs path>/devfw-env-probe/hooks-dir` |
 | P3 a git spawned by node sees it | **pass**: same value |
 | P4 a subagent's Bash call | **pass**: same value and count |
 | P5 `--resume` | **pass**: SessionStart fired with `source: resume`; the values are present. The env file then holds **two identical appended blocks**; since sourcing applies them in order, the later block wins. `/clear` is **not tested**: headless mode cannot type it |

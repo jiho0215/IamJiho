@@ -46,7 +46,7 @@ fi
 git -C "$W" worktree remove --force "$TMP/W2" 2>/dev/null
 reset_w
 
-# ch_absolute_hookspath: core.hooksPath=<abs>/.git/hooks (buckitApi style)
+# ch_absolute_hookspath: core.hooksPath=<abs>/.git/hooks (an absolute hooksPath into a .git dir)
 git -C "$W" config core.hooksPath "$(mp "$W/.git/hooks")"
 hookfile "$W/.git/hooks/pre-commit" 'echo abs-ran >&2' 'exit 1'
 expect ch_absolute_hookspath block abs-ran hk git -C "$W" commit -q --allow-empty -m c2 && ok ch_absolute_hookspath
