@@ -41,6 +41,26 @@ $WANT"; r=1; }
 [ -z "$SERR" ] || { fail "ss_writes_env_lines: stderr $SERR"; r=1; }
 [ "$r" -eq 1 ] || ok ss_writes_env_lines
 
+# ss_env_lines_two_readers (final review C1): the five lines through two readers.
+# - bash: the file sourced (what Claude Code does for the Bash tool): git sees our hook dir in the command scope.
+# - PowerShell: a MODEL of what Claude Code 2.1.334 delivered to its PowerShell tool when measured (2026-12-02, a
+#   headless probe with 14 candidate lines): every line whose value holds a `/` or `\` never arrived, whatever the
+#   quoting; the others did. This is not Claude Code's reader, only the measured rule. Under it GIT_CONFIG_COUNT and
+#   the key arrive without the value, so git fails closed ("missing config value", exit 128) instead of running with
+#   no hooks. If a Claude Code release changes the rule, the probe has to be rerun; this row cannot see that.
+BR=$(env -u GIT_CONFIG_COUNT bash -c 'set -a; . "$1" || exit 9; git -C "$2" config --show-scope --get core.hooksPath' _ "$ENVF" "$W" 2>&1 | tr -d '\r')
+PSA=()
+while IFS= read -r l; do
+  l="${l%$'\r'}"; l="${l#export }"; k="${l%%=*}"; v="${l#*=}"
+  case "$v" in \'*\'|\"*\") v="${v:1:${#v}-2}" ;; esac
+  case "$v" in */*|*\\*) continue ;; esac
+  PSA+=("$k=$v")
+done < "$ENVF"
+PRC=0; PERR=$(env "${PSA[@]}" git -C "$W" status 2>&1) || PRC=$?
+if [ "$BR" = "command	$HD" ] && [ "$PRC" -eq 128 ] && [[ "$PERR" == *"missing config value GIT_CONFIG_VALUE_0"* ]] \
+   && [[ " ${PSA[*]} " == *" GIT_CONFIG_COUNT=1 "* ]]; then ok ss_env_lines_two_readers
+else fail "ss_env_lines_two_readers: bash reader '$BR' (want 'command<TAB>$HD'); PowerShell model ${PSA[*]}: rc=$PRC '$PERR' (want 128, missing config value)"; fi
+
 # ss_prints_merge_line: merge with: <P>/bin/merge, <P> = the plugin root, cygpath -m (C:/ form on Windows)
 P=$(mp "$PLUGIN")
 if grep -qxF "merge with: $P/bin/merge <pr> --repo <owner/name>" <<<"$SOUT" \

@@ -56,6 +56,13 @@ jq -cn '{session_id:"nosuch",cwd:"x",tool_name:"Write",tool_input:{command:"git 
   | env DEVFW_CORE_DIR="$CORE" bash "$VF" >/dev/null 2>"$TMP/.verr" || VRC=$?
 VERR=$(tr -d '\r' < "$TMP/.verr"); want_allow vf_not_bash_allows
 
+# the PowerShell tool (final review C1): Claude Code does not deliver the hook dir to it (measured: values with a `/`
+# or `\` never arrive), so a git word there blocks even for an intact session (ok1 passes the same command as Bash);
+# no git word still passes. Before the fix the hook exited 0 for any tool but Bash.
+VF_TOOL=PowerShell vfs ok1 "$W" "git push origin HEAD:main"; want_block vf_powershell_git_blocks "git through the PowerShell tool runs without this session's git hooks"
+VF_TOOL=PowerShell vfs ok1 "$W" "Get-ChildItem"; want_allow vf_powershell_no_git_allows
+VF_TOOL=PowerShell vfs nosuch "$W" "GIT status"; want_block vf_powershell_git_blocks_before_record "run git with the Bash tool"
+
 # vf_no_jq: without jq, a git word blocks (jq not found); no git word passes
 . "$FX_DIR/nojq-path.sh"; NOJQ_PATH=$(nojq_path "$TMP/nojq") || fail "setup: a PATH without jq"
 vfs ok1 "$W" "git status" "PATH=$NOJQ_PATH"; want_block vf_no_jq_blocks "jq not found"

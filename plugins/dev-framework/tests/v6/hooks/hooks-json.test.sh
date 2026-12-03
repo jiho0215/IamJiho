@@ -82,10 +82,13 @@ row Stop '*' stop-backstop.sh 30
 row SessionStart '*' git-hooks-session.sh 15
 row PreToolUse Bash git-hooks-verify.sh 12
 row PreToolUse Bash tripwire.sh 10
+# (final review C1) the two Plan 3b text checks also run on the PowerShell tool
+row PreToolUse PowerShell git-hooks-verify.sh 12
+row PreToolUse PowerShell tripwire.sh 10
 row PreToolUse "$EDITM" git-path-guard.sh 10
 
 # 4b. exact_script_list (controller ruling 1): every event / matcher / script in hooks.json, sorted, equals this
-#     literal list. A hook added, removed or moved without updating this list fails here. (Task 9 added tripwire.sh and git-path-guard.sh; Task 13 updates it.)
+#     literal list. A hook added, removed or moved without updating this list fails here. (Task 9 added tripwire.sh and git-path-guard.sh; the final review wired verify and tripwire to PowerShell; Task 13 updates it.)
 #     The event is part of each line, so a script moved to another event fails too.
 EXACT='PostToolUse	Bash	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/phase-progress-validator.sh
 PostToolUse	Bash	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/test-failure-capture.sh
@@ -99,6 +102,8 @@ PreToolUse	Bash	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/tripwire.sh
 PreToolUse	Edit|Write|MultiEdit|NotebookEdit	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/freeze-gate.sh
 PreToolUse	Edit|Write|MultiEdit|NotebookEdit	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/git-path-guard.sh
 PreToolUse	Edit|Write|MultiEdit|NotebookEdit	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/plan-edit-guard.sh
+PreToolUse	PowerShell	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/git-hooks-verify.sh
+PreToolUse	PowerShell	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/tripwire.sh
 SessionEnd	*	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/sessionend.sh
 SessionStart	*	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/git-hooks-session.sh
 SessionStart	*	bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/load-chronic-patterns.sh

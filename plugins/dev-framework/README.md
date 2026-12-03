@@ -231,15 +231,15 @@ the Bash half of `plan-edit-guard.sh`) are in **shadow mode** (`hooks.legacyGuar
 have made is logged to `<state>/shadow/legacy.jsonl` and the call is allowed. `bin/shadow-report` pairs that log with
 `new.jsonl` (the tripwire's and the git hooks' blocks). `commandSha` is the sha256 of the raw command, in both
 `legacy.jsonl` and `new.jsonl`; git-hook rows carry no `toolUseId` or `commandSha`, so `bin/shadow-report` pairs them by
-session, time window and hook family. Merging goes through `bin/merge`, which runs the merge gate itself; every raw
-`gh pr merge` is a tripwire block.
+session, time window and hook family. Merging goes through `bin/merge`, which runs the merge gate itself; a raw
+`gh pr merge` in a Bash or PowerShell tool call is a tripwire block (within the vocabulary limits of fail-open item 4).
 
 | Event / matcher | Script | Timeout | Rule | Status |
 |---|---|---|---|---|
 | SessionStart | `session-digest.sh` | 15 s | Print the plan digest (fetch bounded at 8 s; stale is flagged) | Informational: always exits 0 |
 | SessionStart | `git-hooks-session.sh` | 15 s | Install the git hooks (`bin/git-hooks install`) and deliver `core.hooksPath` to every agent git call through Claude Code's env file; write the session record `<state>/sessions/<session_id>.json` | **Always exits 0**; a failure writes `delivery: broken`, which `git-hooks-verify.sh` blocks on |
-| PreToolUse Bash | `git-hooks-verify.sh` | 12 s | A Bash call whose command has a `git` word checks that this session's hooks are still installed (record, `bin/git-hooks verify`, env-file lines, effective `core.hooksPath`) | **Enforced**, fail-closed inside its own 7 s budget |
-| PreToolUse Bash | `tripwire.sh` | 10 s | A text check for an attempt to skip, repoint or delete the git hooks or the session latch, to merge by hand, or to write refs by hand (vocabulary in `hooks/tripwire/`); a merge form or a ref write counts a strike, and the second strike latches the session | **Enforced** (vocabulary limits: fail-open item 4) |
+| PreToolUse Bash, PowerShell | `git-hooks-verify.sh` | 12 s | A Bash call whose command has a `git` word checks that this session's hooks are still installed (record, `bin/git-hooks verify`, env-file lines, effective `core.hooksPath`); a PowerShell call with a `git` word is blocked outright (fail-open item 6) | **Enforced**, fail-closed inside its own 7 s budget |
+| PreToolUse Bash, PowerShell | `tripwire.sh` | 10 s | A text check for an attempt to skip, repoint or delete the git hooks or the session latch, to merge by hand, or to write refs by hand (vocabulary in `hooks/tripwire/`); a merge form or a ref write counts a strike, and the second strike latches the session | **Enforced** (vocabulary limits: fail-open item 4) |
 | PreToolUse Edit family | `git-path-guard.sh` | 10 s | The Edit tools may not write `.git/hooks`, `.git/refs`, `.git/config`, `.git/packed-refs`, `~/.gitconfig`, `~/.config/git/`, the state dir, or this session's env file | **Enforced** for tool writes |
 | git `pre-push` / `reference-transaction` / `pre-commit` | `hooks/git/dispatch.sh` with `hooks/git/rules/*.sh` (installed by `bin/git-hooks`) | none (git runs them) | `pre-push`: no force or delete, the default branch is merged through `bin/merge` and never pushed, a `t/<n>-...` push needs a claim and no `needs-ack`, a plan change in the pushed range needs the lease. `reference-transaction`: creating a `t/<n>-...` branch needs local claim evidence. `pre-commit`: plan changes need the lease, and a commit on a `t/<n>-...` branch needs claim evidence | **Enforced** (no hooks.json timeout applies to them) |
 | PreToolUse Edit family | `plan-edit-guard.sh` | 30 s | Only the lease holder edits the plan (`bin/lease check`, rule 2) | **Enforced** |
@@ -312,6 +312,18 @@ the command.
      `.git/worktrees/<n>/` are not covered.
 6. **Delivery residuals** (`git-hooks-session.sh`, `git-hooks-verify.sh`). Delivery of `core.hooksPath` relies on Claude
    Code's env file.
+   - **Git through the PowerShell tool fails with exit 128; use the Bash tool.** Measured 2026-12-02 (Claude Code
+     2.1.334, a headless probe with 14 candidate env-file lines): the PowerShell tool receives only the env-file values
+     that contain no `/` and no `\`, whatever the quoting, so it gets `GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_0` but not
+     `GIT_CONFIG_VALUE_0` (the hook dir) or `DEVFW_STATE_DIR`. No line format carries a path to both shells, so this
+     stays fail-closed: every git command there stops with `missing config value GIT_CONFIG_VALUE_0` (exit 128), and
+     `git-hooks-verify.sh` blocks a PowerShell command with a `git` word before it runs. A PowerShell command that
+     clears `GIT_CONFIG_COUNT` itself names `git_config` (a latch word with a `git` word) or has no `git` word, in which
+     case git started by a script runs with no devfw hooks (the item-3 class). `ss_env_lines_two_readers` fences the
+     measured rule as a model, not Claude Code's reader: a Claude Code release that changes it needs the probe rerun.
+   - **Other command tools are not covered.** Only the Bash and PowerShell tools run the PreToolUse hooks; a command
+     tool from an MCP server (a terminal panel's run tool, for example) runs with no tripwire, no verify and, unless it
+     sources the env file, no git hooks. Deny such tools in sessions that use this plugin.
    - Probe P5: a resumed session appends a second identical env block (harmless; verify checks the record's latest
      block). `/clear` is untested.
    - Under heavy load a PreToolUse hook that passes its hooks.json timeout ALLOWS the call (see item 8); speed alone

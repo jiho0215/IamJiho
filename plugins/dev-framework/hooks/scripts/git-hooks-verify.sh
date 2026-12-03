@@ -1,8 +1,9 @@
 #!/bin/bash
-# git-hooks-verify.sh (PreToolUse Bash, v6 Plan 3b Task 7): every Bash call that mentions git checks that this
-# session's git hooks are still installed and still reach git. No network.
-# Allows (exit 0): DEVFW_CORE_DIR unset; a command with no `git` word ((^|[^a-z0-9_-])git([^a-z0-9_-]|$),
-# case-insensitive). Otherwise blocks (`devfw git-hooks-verify: <reason>`, exit 2) on the first of:
+# git-hooks-verify.sh (PreToolUse Bash and PowerShell, v6 Plan 3b Task 7): every Bash call that mentions git checks
+# that this session's git hooks are still installed and still reach git. No network.
+# Allows (exit 0): DEVFW_CORE_DIR unset; a tool other than Bash / PowerShell; a command with no `git` word
+# ((^|[^a-z0-9_-])git([^a-z0-9_-]|$), case-insensitive). A PowerShell call with a git word always blocks (see below).
+# Otherwise blocks (`devfw git-hooks-verify: <reason>`, exit 2) on the first of:
 #   1. no session record <state>/sessions/<session_id>.json (git-hooks-session.sh writes it)
 #   2. the record's delivery is not env-file (broken) -> its reason
 #   3. `bin/git-hooks verify --dir <dir>` fails -> its reason (`config changed` -> orchestrator.json changed ...)
@@ -19,11 +20,18 @@ hook_init git-hooks-verify 7
 [ -n "$HOOK_CORE" ] || exit 0
 GITWORD='(^|[^a-z0-9_-])git([^a-z0-9_-]|$)'
 hook_need_jq "$GITWORD"
-[ "$HOOK_TOOL" = Bash ] || exit 0
+case "$HOOK_TOOL" in Bash|PowerShell) ;; *) exit 0 ;; esac
 CMD=$(hook_field .tool_input.command)
 [[ "${CMD,,}" =~ $GITWORD ]] || exit 0
 
 hook_fail_closed
+# PowerShell tool (final review C1): Claude Code delivers only the env-file values with no `/` or `\` to that tool
+# (measured 2026-12-02, Claude Code 2.1.334: GIT_CONFIG_COUNT and GIT_CONFIG_KEY_<k> arrive, GIT_CONFIG_VALUE_<k> =
+# the hook dir does not), so git there either fails ("missing config value", exit 128) or, once the agent drops the
+# count, runs with no devfw hooks. Checks 1-5 would layer the env file in by hand and pass for a tool that never sees
+# it, so a git word on this tool blocks outright.
+[ "$HOOK_TOOL" = Bash ] \
+  || hook_block "git through the PowerShell tool runs without this session's git hooks (Claude Code does not pass the hook dir to PowerShell); run git with the Bash tool"
 # Run budget (fix round 1, I-1). A hooks.json timeout (12 s) ALLOWS the call, so this hook enforces its own total of
 # VF_BUDGET_MS from the moment _v6-hook.sh was sourced, and fails CLOSED: `bin/git-hooks verify` runs through hook_net,
 # bounded by the time left (a timeout blocks), and every allow exit after it checks the elapsed time first.

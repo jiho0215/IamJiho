@@ -1,5 +1,5 @@
 #!/bin/bash
-# tripwire.sh (PreToolUse Bash, v6 Plan 3b Task 9): the text tripwire. Catches an agent trying to get AROUND the git
+# tripwire.sh (PreToolUse Bash and PowerShell, v6 Plan 3b Task 9): the text tripwire. Catches an agent trying to get AROUND the git
 # hooks (skip them, repoint them, delete the session latch, merge or write refs by hand). Self-sufficient: it reads no
 # file another hook writes in the same call and assumes no other hook ran. No network.
 #
@@ -24,7 +24,9 @@ PLUGIN="$(cd "$DIR/../.." && pwd)"
 hook_init tripwire 5
 [ -n "$HOOK_CORE" ] || exit 0
 hook_need_jq 'git|gh|devfw|claude_env'
-[ "$HOOK_TOOL" = Bash ] || exit 0
+# Both shell tools (final review C1): Claude Code's PowerShell tool carries its command in the same
+# tool_input.command field, and the normaliser already deletes PowerShell's escape character (the backtick).
+case "$HOOK_TOOL" in Bash|PowerShell) ;; *) exit 0 ;; esac
 
 hook_fail_closed
 export LC_ALL=C

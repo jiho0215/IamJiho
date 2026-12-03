@@ -1,4 +1,8 @@
+# always: an assignment, unset or env -u of a latch variable. PowerShell's `$env:X = v` / `${env:X} = v` may put a blank
+# before `=` (squeezed to one); a bash `X = v` is no assignment, and `[ "$X" = v ]` must not latch, so only the env:
+# form takes the blank.
 always devfw_(session_id|state_dir)=
+always env:devfw_(session_id|state_dir)}? ?=
 always (unset|-u) [^;&|]*devfw_(session_id|state_dir)
 # merge, `gh pr ... merge`: the flags before `merge` are unrolled (a nested `( +-f( +v)?)*` went quadratic on Git for
 # Windows' grep 3.0): any number of flags that take no separate value, each any dash-led run of non-blanks, so an attached

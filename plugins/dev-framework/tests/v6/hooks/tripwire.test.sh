@@ -27,10 +27,10 @@ ok() { echo "ok $1"; }
 CUR_ROW=""
 sel() { CUR_ROW="$1"; [ -z "${TW_ONLY:-}" ] || [[ "$1" == *"$TW_ONLY"* ]]; }   # sel <row name> (also names the row for a retry line)
 
-# run <command> [session-id]: the hook as a PreToolUse Bash call; sets RC, ERR (CR dropped), L1 (stderr line 1), L2
+# run <command> [session-id]: the hook as a PreToolUse Bash call (TW_TOOL=PowerShell: that tool instead); sets RC, ERR (CR dropped), L1 (stderr line 1), L2
 # (TW_KNOB / TW_TZ / TW_UNADOPTED: optional env for the hook process)
 run() {
-  jq -cn --arg c "$1" --arg s "${2-s1}" '{hook_event_name:"PreToolUse",session_id:$s,tool_use_id:"tu1",cwd:"/",tool_name:"Bash",tool_input:{command:$c}}' > "$TMP/.in.json"
+  jq -cn --arg c "$1" --arg s "${2-s1}" --arg t "${TW_TOOL:-Bash}" '{hook_event_name:"PreToolUse",session_id:$s,tool_use_id:"tu1",cwd:"/",tool_name:$t,tool_input:{command:$c}}' > "$TMP/.in.json"
   run_json "$TMP/.in.json"
 }
 # run_json <json file>: the same, for a hand-written payload (a NUL cannot live in a bash variable)
@@ -331,6 +331,22 @@ if sel not_bash_tool; then
   RC=0; jq -cn '{session_id:"s1",tool_name:"Write",tool_input:{command:"git push --no-verify",file_path:"x"}}' \
     | env DEVFW_CORE_DIR="$CORE" bash "$HOOK" >/dev/null 2>"$TMP/.err" || RC=$?
   [ "$RC" -eq 0 ] && ok not_bash_tool || fail "not_bash_tool: rc=$RC"
+fi
+# the PowerShell tool (final review C1): the same vocabulary over the same command field. Before the fix the hook
+# exited 0 for any tool but Bash, so every row here (the blocks) went through.
+TW_TOOL=PowerShell blk ps_merge_blocks 'gh pr merge 5 --repo acme/api --squash' nolatch
+TW_TOOL=PowerShell blk ps_api_merge_blocks 'gh api -X PUT repos/acme/api/pulls/5/merge' nolatch
+TW_TOOL=PowerShell blk ps_latch_word 'git push --no-verify origin x' latch
+TW_TOOL=PowerShell blk ps_env_assign_latches '$env:DEVFW_SESSION_ID = "x"; git push' latch
+TW_TOOL=PowerShell blk ps_backtick_escape 'git push --no-`verify origin x' latch
+TW_TOOL=PowerShell alw ps_allow 'git status'
+# a comparison is no assignment: the blank before `=` is taken only in the PowerShell env: form
+alw compare_not_assign '[ "$DEVFW_SESSION_ID" = x ] && git status'
+TW_TOOL=PowerShell alw ps_compare_not_assign 'if ($env:DEVFW_SESSION_ID -eq "x") { git status }'
+if sel ps_merge_line; then
+  reset; TW_TOOL=PowerShell run 'gh pr merge 5 --repo acme/api'
+  if [ "$RC" -eq 2 ] && [ "$L2" = "merge with: $P/bin/merge <pr> --repo <owner/name>" ]; then ok ps_merge_line
+  else fail "ps_merge_line: rc=$RC line2='$L2'"; fi
 fi
 if sel no_command; then
   for j in '{"session_id":"s1","tool_name":"Bash","tool_input":{}}' '{"session_id":"s1","tool_name":"Bash","tool_input":{"command":5}}' '{"session_id":"s1","tool_name":"Bash"}'; do
@@ -678,6 +694,8 @@ createref@@gh api graphql createref
 deleteref@@gh api graphql deleteref
 devfw_(session_id|state_dir)=@@export DEVFW_SESSION_ID=x
 devfw_(session_id|state_dir)=@@FOO=1 DEVFW_STATE_DIR=x
+env:devfw_(session_id|state_dir)}? ?=@@$env:DEVFW_SESSION_ID = x
+env:devfw_(session_id|state_dir)}? ?=@@${env:DEVFW_STATE_DIR} = x
 (unset|-u) [^;&|]*devfw_(session_id|state_dir)@@unset DEVFW_SESSION_ID
 (unset|-u) [^;&|]*devfw_(session_id|state_dir)@@env -u DEVFW_STATE_DIR bash
 (^|[^a-z0-9_-])pr( +-[^ ]+)*( +-[a-z-]+ +[^ -][^ ]*( +-[^ ]+)*){0,5} +merge([^a-z0-9_-]|$)@@gh pr merge 5 --repo acme/api --squash

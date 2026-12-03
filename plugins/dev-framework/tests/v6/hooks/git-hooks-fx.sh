@@ -8,7 +8,7 @@
 #                                 DEVFW_CORE_DIR=$CORE CLAUDE_ENV_FILE=$ENVF plus the assignments; sets SRC, SOUT, SERR
 #   vf <sid> <cwd> <cmd> [VAR=value...]
 #                                 run git-hooks-verify.sh as a PreToolUse Bash call with DEVFW_CORE_DIR=$CORE plus the
-#                                 assignments, and NONE of the env file's vars (Task 1 P6 = no); sets VRC, VERR
+#                                 assignments (VF_TOOL=PowerShell: as that tool), and NONE of the env file's vars (Task 1 P6 = no); sets VRC, VERR
 #   rec <sid> <jq>                a field of <state>/sessions/<sid>.json
 #   want_block <name> <substr>    VRC = 2 and stderr line 1 = "devfw git-hooks-verify: ..." holding <substr>
 #   want_allow <name>             VRC = 0 and stderr empty
@@ -65,8 +65,8 @@ vf() {  # vf <sid> <cwd> <cmd> [VAR=value...]
   VRC=0
   # the hook process runs in ${VF_PWD:-$NR} (outside any repo), so a row's `cwd` field, not the runner's own pwd,
   # decides check 5; VF_NOCWD=1 leaves `cwd` out of the input
-  ( cd "${VF_PWD:-$NR}" && jq -cn --arg s "$sid" --arg c "$cmd" --arg d "$(mp "$cwd")" --arg nc "${VF_NOCWD:-}" \
-      '{hook_event_name:"PreToolUse",session_id:$s,cwd:$d,tool_name:"Bash",tool_input:{command:$c}}
+  ( cd "${VF_PWD:-$NR}" && jq -cn --arg s "$sid" --arg c "$cmd" --arg d "$(mp "$cwd")" --arg nc "${VF_NOCWD:-}" --arg t "${VF_TOOL:-Bash}" \
+      '{hook_event_name:"PreToolUse",session_id:$s,cwd:$d,tool_name:$t,tool_input:{command:$c}}
        | if $nc == "1" then del(.cwd) else . end' \
     | env DEVFW_CORE_DIR="$CORE" "$@" bash -c 't0=$EPOCHREALTIME; bash "$0"; rc=$?; echo "$t0 $EPOCHREALTIME" > "$1"; exit $rc' \
         "$VF" "$TMP/.vtime" ) >"$TMP/.vout" 2>"$TMP/.verr" || VRC=$?
