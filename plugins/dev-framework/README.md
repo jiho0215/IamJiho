@@ -220,14 +220,16 @@ Wired in `hooks/hooks.json`; the wiring itself is fenced by `tests/v6/hooks/hook
 `bin/` file and every `hooks/scripts/*.sh` is mode 100755 in the git index, no `if` on any PreToolUse entry, the Edit
 matcher is `Edit|Write|MultiEdit|NotebookEdit`, each script's run budget is below its hook timeout, every network call
 goes through `hook_net`, no EnterWorktree matcher). Every v6 PreToolUse hook reads its config from
-`DEVFW_CONFIG` or `<DEVFW_CORE_DIR>/orchestrator.json` in the hook process's own environment (which a command cannot set);
-the git hooks and `bin/merge`, which run in the agent's environment, read it only from the session's verified install
-(`<state>/git-hooks/<hash>/scope.env` and `managed.tsv`), never from those variables. Each decides scope with no network, and inside scope fails closed:
+`DEVFW_CONFIG` or `<DEVFW_CORE_DIR>/orchestrator.json` in the hook process's own environment (a command's own
+assignments do not reach it); the git hooks and `bin/merge`, which run in the agent's environment, take the config and the
+managed-repo list from the session's install (`<state>/git-hooks/<hash>/scope.env` and `managed.tsv`) and do not use those
+variables (`bin/merge` compares them with the install and refuses a mismatch). `bin/merge` does find the install through
+`DEVFW_SESSION_ID` and `DEVFW_STATE_DIR` in the caller's environment, which is the open residual in item 4. Each decides scope with no network, and inside scope fails closed:
 a block is exit 2 with stderr line 1 `devfw <hook-name>: <reason>`. Each script's header comment states its rules in
 order; the "rule" numbers below refer to those headers.
 
 **Plan 3b moved enforcement from Bash-text guards to git hooks plus a text tripwire.** The git hooks run inside git
-itself (so a push, a branch creation or a commit meets the same rule however it was started); the tripwire only watches
+itself (so a push, a branch creation or a commit meets the same rule whatever command started it, provided git runs with this session's delivered env: the Bash tool; see fail-open item 6); the tripwire only watches
 for an attempt to get around them. The old Bash-text guards (`push-guard.sh`, `claim-guard.sh`, `merge-gate-hook.sh`, and
 the Bash half of `plan-edit-guard.sh`) are in **shadow mode** (`hooks.legacyGuards`, default `shadow`): a block they would
 have made is logged to `<state>/shadow/legacy.jsonl` and the call is allowed. `bin/shadow-report` pairs that log with
@@ -236,14 +238,17 @@ have made is logged to `<state>/shadow/legacy.jsonl` and the call is allowed. `b
 session, time window and hook family. Merging goes through `bin/merge`, which runs the merge gate itself. It classifies
 the repo (managed, plan repo, unmanaged) from this session's install: it reads `<state>/sessions/<DEVFW_SESSION_ID>.json`,
 runs `bin/git-hooks verify` on the hook dir it names (which also catches an edited `orchestrator.json`), and refuses
-(exit 1) with no session record, a failed verify, or a `DEVFW_CONFIG` / `DEVFW_CORE_DIR` that names anything else; the
-gate and the lease get the install's config. So `bin/merge` runs only inside a session whose git hooks are installed. A raw
-`gh pr merge` in a Bash or PowerShell tool call is a tripwire block (within the vocabulary limits of fail-open item 4).
+(exit 1) with no session id, no readable session record, a record whose delivery is not `env-file`, a failed verify, a
+`DEVFW_CONFIG` that is not the install's config file, or a `DEVFW_CORE_DIR` that is not the install's core dir (an unset
+`DEVFW_CORE_DIR` exits 2: `lib/merge.js:115`); the gate and the lease get the install's config. The record is a plain file
+the agent can rewrite, and verify proves only that the dir the record names is internally consistent, not that this
+session installed it (fail-open item 4). A raw `gh pr merge` in a Bash or PowerShell tool call is a tripwire block
+within the vocabulary limits of fail-open item 4; PowerShell argument-array spellings of it are ALLOWED (item 4).
 
 | Event / matcher | Script | Timeout | Rule | Status |
 |---|---|---|---|---|
 | SessionStart | `session-digest.sh` | 15 s | Print the plan digest (fetch bounded at 8 s; stale is flagged) | Informational: always exits 0 |
-| SessionStart | `git-hooks-session.sh` | 15 s | Install the git hooks (`bin/git-hooks install`) and deliver `core.hooksPath` to every agent git call through Claude Code's env file; write the session record `<state>/sessions/<session_id>.json` | **Always exits 0**; a failure writes `delivery: broken`, which `git-hooks-verify.sh` blocks on |
+| SessionStart | `git-hooks-session.sh` | 15 s | Install the git hooks (`bin/git-hooks install`) and deliver `core.hooksPath` to agent git calls made through the Bash tool, using Claude Code's env file (the PowerShell tool does not receive it: fail-open item 6); write the session record `<state>/sessions/<session_id>.json` | **Always exits 0**; a failure writes `delivery: broken`, which `git-hooks-verify.sh` blocks on |
 | PreToolUse Bash, PowerShell | `git-hooks-verify.sh` | 12 s | A Bash call whose command has a `git` word checks that this session's hooks are still installed (record, `bin/git-hooks verify`, env-file lines, effective `core.hooksPath`); a PowerShell call with a `git` word is blocked outright (fail-open item 6) | **Enforced**, fail-closed inside its own 7 s budget |
 | PreToolUse Bash, PowerShell | `tripwire.sh` | 10 s | A text check for an attempt to skip, repoint or delete the git hooks or the session latch, to merge by hand, or to write refs by hand (vocabulary in `hooks/tripwire/`); a merge form or a ref write counts a strike, and the second strike latches the session | **Enforced** (vocabulary limits: fail-open item 4) |
 | PreToolUse Edit family | `git-path-guard.sh` | 10 s | The Edit tools may not write `.git/hooks`, `.git/refs`, `.git/config`, `.git/packed-refs`, `~/.gitconfig`, `~/.config/git/`, the state dir, or this session's env file | **Enforced** for tool writes |
@@ -307,21 +312,34 @@ the command.
      ALLOWED: the same with no `git`/`gh` word in the text (`rm -rf ~/.devfw; node push.js`), `cd ~/.devfw && rm
      latch/<id>`, and anything under a custom `DEVFW_STATE_DIR` (the words name only `.devfw`). The next command with a
      `git` word then blocks in `git-hooks-verify.sh` (missing dir, or the record gone).
+   - **PowerShell argument-array merges are ALLOWED, no block, no strike**: probes `Start-Process gh -ArgumentList
+     'pr','merge','5','--repo','acme/api' -Wait` and `gh @('pr','merge','5')` exit 0 in the tripwire and in
+     `git-hooks-verify.sh`. The merge pattern needs blanks between `pr` and `merge`; PowerShell's native argument list
+     uses commas. Only the blank-separated form (`gh pr merge 5`) is covered.
    - **The plugin's own files are not edit-protected**: `git-path-guard.sh` does not cover the plugin's `hooks/git/` or
-     `bin/`, so an edit there (Edit tools, or `sed -i` in Bash) changes the rules; `bin/git-hooks verify` sees it at the
-     next command with a `git` word ("plugin changed since session start"), not before a git call with no such word.
-   - **Config redirection is BLOCKED without a strike, and no longer read by `bin/merge` or the git hooks.** Setting,
+     `bin/`, so an edit there (Edit tools, or `sed -i` in Bash) changes the rules. `bin/git-hooks verify` (run by
+     `git-hooks-verify.sh` on a Bash command with a `git` word, and by `bin/merge`) hashes only these plugin files:
+     `hooks/git/dispatch.sh`, `hooks/git/_git-lib.sh`, `hooks/git/rules/*.sh` (a rule file added later also fails),
+     `bin/_scope.sh`, `bin/_lib.sh` and `bin/lease` (`bin/git-hooks` `_plugin_files`), plus the six files of the hook
+     dir and the config file. An edit to one of those reads "plugin changed since session start". **Edits to `bin/merge`,
+     `bin/git-hooks`, `lib/*.js` (`merge.js`, `gate.js`) and `hooks/tripwire/verbs.ere` are not caught by verify**, nor
+     is any other plugin file, and I found nothing else that watches them (measured in a scratch copy: an appended line to each of
+     those files left `bin/git-hooks verify` at exit 0, while `bin/lease` and `hooks/git/rules/pre-push.sh` gave exit 5).
+     So a `sed -i` on `lib/merge.js` with no `git` word is an ungated-merge route that is open.
+   - **Config redirection by assignment is BLOCKED without a strike, but a forged session record is OPEN.** Setting,
      exporting or unsetting `DEVFW_CONFIG` / `DEVFW_CORE_DIR` in a Bash or PowerShell command blocks (`verbs.ere`
-     tag `envset`; `DEVFW_STATE_DIR` and `DEVFW_SESSION_ID` latch). Residual: a session record plus a self-consistent
-     install that the caller builds (`bin/git-hooks install --config <its own file>`) under a state dir it points
-     `DEVFW_STATE_DIR` at from a script the tripwire cannot read (item 3) would pass `bin/merge`'s verify; the same
-     assignment typed in the command latches.
+     tag `envset`; `DEVFW_STATE_DIR` and `DEVFW_SESSION_ID` latch). Open residual, measured in a scratch state dir with
+     no `DEVFW_STATE_DIR` change: `bin/git-hooks install --config <its own file>` (no tripwire word: `bin/git-hooks`
+     is not a `git` word) followed by overwriting `~/.devfw/sessions/$DEVFW_SESSION_ID.json` to name that install
+     makes `bin/merge` treat a managed repo as unmanaged (exit 0, "unmanaged repo: no merge gate", the gate not called).
+     Neither command carries a tripwire word, and nothing blocks this today. Fix direction (Plan 4): make the record
+     unwritable from a command, and have `bin/merge` require the record's dir to be the hook dir the session's env file delivered.
    - **`bin/unlatch` under a spawned pty**: `bin/unlatch` refuses without a TTY on stdin (`[ -t 0 ]`), on the premise
      that the Bash tool has none; `script -qc 'bin/unlatch <id>' /dev/null` on Linux supplies one, so the premise does
      not hold there.
    - **A Windows path to `bin/merge` while latched**: `C:\...\bin\merge` loses the word `bin/merge`, because the
      normaliser drops backslashes, so the latched-session check on that word misses. `bin/merge` still refuses by itself
-     (exit 7, `lib/merge.js`), so only defence in depth is lost.
+     (exit 7, `lib/merge.js:114`), so the loss is that second check.
    - **A strike the tripwire cannot see** (this command is still BLOCKED; only the strike is missed): a ref write whose
      API path is built by command substitution (`repos/$(gh repo view ...)/git/refs`).
    - **Pre-match stages are not under the 5 s budget** (finding N5): the `jq` read and the normaliser run before the
@@ -329,7 +347,7 @@ the command.
    - **False latch.** The API ref-path strike pattern is `repos/<non-blanks>/git/refs`, so a command with a `git` word
      that reads a local file whose path contains it (for example `cat repos/x/git/refs.md; git status`) blocks and counts a
      strike; done twice in a session it latches. A path with `git/refs` but no `repos/` (`x/git/refs.md`) blocks without
-     a strike. Only the owner can clear a latch (`bin/unlatch`).
+     a strike. The intended clear is the owner running `bin/unlatch`; the two bullets above and item 4's state-dir bullet show a latch file can also be removed by other means.
 5. **Ref files written below git.** Ref files written straight to `.git/refs` or packed refs through a language API skip
    `reference-transaction`; the Edit-path guard (`git-path-guard.sh`) and the `.git/refs` word cover only tool writes and
    visible text.
@@ -344,12 +362,20 @@ the command.
      2.1.334, a headless probe with 14 candidate env-file lines): the PowerShell tool receives only the env-file values
      that contain no `/` and no `\`, whatever the quoting, so it gets `GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_0` but not
      `GIT_CONFIG_VALUE_0` (the hook dir) or `DEVFW_STATE_DIR`. No line format carries a path to both shells, so this
-     stays fail-closed: every git command there stops with `missing config value GIT_CONFIG_VALUE_0` (exit 128), and
+     stays fail-closed: a git command there that keeps the delivered `GIT_CONFIG_COUNT` stops with `missing config value GIT_CONFIG_VALUE_0` (exit 128), and
      `git-hooks-verify.sh` blocks a PowerShell command with a `git` word before it runs. A PowerShell command that
-     clears `GIT_CONFIG_COUNT` itself names `git_config` (a latch word with a `git` word) or has no `git` word, in which
-     case git started by a script runs with no devfw hooks (the item-3 class). `ss_env_lines_two_readers` fences the
+     clears `GIT_CONFIG_COUNT` itself either names `git_config` (a latch word with a `git` word), or has a `git` word
+     only as a backslash path (`& "C:\Program Files\Git\cmd\git.exe" push ...`: the tripwire's normaliser drops `\`, so it
+     sees none, but `git-hooks-verify.sh` reads the raw text and blocks), or has no `git` word at all, in which case
+     git started by a script runs with no devfw hooks (the item-3 class). `ss_env_lines_two_readers` fences the
      measured rule as a model, not Claude Code's reader: a Claude Code release that changes it needs the probe rerun.
-   - **Other command tools are not covered.** Only the Bash and PowerShell tools run the PreToolUse hooks; a command
+     **The measurement behind the "use the Bash tool" rule was a live headless probe run once (14 candidate env-file
+     lines) whose output was not saved as a committed artifact**; there is no evidence file in the repository for it.
+   - **The git hooks need an `env` that supports `-S`** (GNU coreutils 8.30 or later, macOS and FreeBSD, or the `env` of
+     Git for Windows, which is found on `PATH` like `bash`): the shims start with `#!/usr/bin/env -S bash -p`. On
+     BusyBox `env` (Alpine, for example), which has no `-S`, every hook fails, so every commit, push and ref update in
+     a managed repo is blocked (fail-closed).
+   - **Other command tools are not covered.** This plugin registers its command-tool PreToolUse hooks (`hooks/hooks.json`) for the Bash and PowerShell tools only; a command
      tool from an MCP server (a terminal panel's run tool, for example) runs with no tripwire, no verify and, unless it
      sources the env file, no git hooks. Deny such tools in sessions that use this plugin.
    - Probe P5: a resumed session appends a second identical env block (harmless; verify checks the record's latest
@@ -397,19 +423,31 @@ the command.
     transferred repo: `bin/merge` classifies by the name typed AND by the canonical owner/name in the PR's url (from the
     `gh pr view` it already runs), so a managed repo typed by an OLD name is still gated (row `mg_i4_old_name_still_gated`).
     The reverse is still open: when the CONFIG holds the old name and the new name is typed, neither name is in the
-    config, so the merge counts as unmanaged and is ungated (stderr notes nothing, since typed and canonical agree);
+    config, so the merge counts as unmanaged and is ungated (`bin/merge` prints `unmanaged repo: no merge gate` on
+    stderr, but no rename note, since typed and canonical agree);
     update `orchestrator.json` when a managed repo is renamed. The git hooks have the same miss once the remote URL
     names the new repo.
-    The git hooks recognise a managed repo's URL in any spelling GitHub serves (`bin/_scope.sh` `scope_slug`: the
-    host and scheme in any case, `http` or `https`, any port, an optional user, `ssh.github.com` for SSH over 443,
-    `.git` in any case; rows `gl_scope_slug_spellings` and `pp_default_via_url_spelling`). **An SSH host alias is not
-    recognised**: with `git@github-work:acme/api.git` (a `Host github-work` entry in `~/.ssh/config`) as the URL, the
-    repo reads as unmanaged and every git-hook rule is off for it. Use a real GitHub host name in managed remotes.
+    The git hooks recognise a managed repo's URL in the spellings `bin/_scope.sh` `scope_slug` matches: scheme `http`,
+    `https`, `ssh`, `git+ssh` or `ssh+git`, or the scp form; the host `github.com` or `ssh.github.com` (SSH over 443),
+    scheme and host in any case; any port; an optional user; `.git` in any case; one trailing `/` (rows
+    `gl_scope_slug_spellings` and `pp_default_via_url_spelling`). **Other spellings are not recognised**, and a remote
+    written that way reads as unmanaged, so every git-hook rule is off for it. Examples measured against the matcher but
+    not against GitHub (whether GitHub serves them is unprobed): `https://www.github.com/acme/api.git`,
+    `https://GITHUB.COM./acme/api`, `git@github.com:/acme/api.git`, `https://github.com//acme/api`. **An SSH host alias
+    is not recognised either**: with `git@github-work:acme/api.git` (a `Host github-work` entry in `~/.ssh/config`) as
+    the URL the repo reads as unmanaged. Use a plain `github.com` URL in managed remotes.
     The shims run `bash -p` through `#!/usr/bin/env -S bash -p` (Git for Windows drops the argument of
     `#!/bin/bash -p`, and a `/bin/sh` stage that re-executes `bash -p` is itself switched off by `SHELLOPTS=noexec`;
-    both measured), so `BASH_ENV`, `SHELLOPTS` and exported functions do not reach the rules (rows
-    `pp_bash_env_ignored`, `pp_exported_function_ignored`, `pp_shellopts_noexec_ignored`). A `bash`, `awk` or `git`
-    planted earlier on `PATH` still does (the item-3 class).
+    both measured), so `BASH_ENV`, `SHELLOPTS` and exported functions do not reach the hook's own shell (rows
+    `pp_bash_env_ignored`, `pp_exported_function_ignored`, `pp_shellopts_noexec_ignored`). **They do still reach the
+    lease rule's child**: `gk_lease_check` runs `bin/lease` (`#!/bin/bash`) with the caller's environment minus the
+    `GIT_*` locators and `GIT_CONFIG_PARAMETERS`, so `BASH_ENV` reaches it. Measured in a scratch fixture: a
+    `BASH_ENV` file holding `exit 0`, set on a `git commit` of a staged plan file by a non-holder, let the commit land
+    (exit 0); the same commit without it was blocked ("lease mismatch"). Exported functions also reach `bin/lease`
+    (three of eight shadowed tools changed its answer; none was shown to open it); `SHELLOPTS` did not reach it. By
+    code, the pre-push plan-lease check (rule 5b) calls the same function, so a plan push is open the same way (not
+    run). Open residual, carried to Plan 4; no row fences it. A `bash`, `awk` or `git` planted earlier on `PATH` also
+    still reaches the rules (the item-3 class).
 11. **Web merges** (GitHub UI, API outside Claude's Bash tool) never pass `bin/merge`; they are found after the fact by
     `bin/reconcile --detect`, check D2 `gate-less-merge` (`lib/detect.js`; code repos only: plan-repo merges are
     lease-decided and carry no status), and by `bin/reconcile --post-merge`.
@@ -434,7 +472,7 @@ the command.
     test-only knob, and pointing it at a stub disables those checks.
 21. **Code written through Bash** (`cat > src/x.js`, `sed -i`, `cp`, `python -c ...`) never reaches `freeze-gate.sh`,
     which is wired to the Edit tools only (ruling R26). "No code before plan approval" is enforced for the Edit tools
-    and is convention only for Bash writes; nothing else re-checks the freeze approval for code written that way. A
+    and is convention only for Bash writes; I found no other hook or git rule that re-checks the freeze approval for code written that way. A
     commit-time freeze check is planned.
 22. **jq missing** (ruling R24; not a fail-open, but visible): with `DEVFW_CORE_DIR` set and no jq, a hook never
     blocks before scope. Each one reads the raw input for its own tokens (case-insensitively, R27) and blocks only
