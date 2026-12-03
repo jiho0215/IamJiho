@@ -11,7 +11,9 @@
 #     commits plan changes: <lease's line>", 3 -> "no lease: <line>", other -> "cannot verify the lease (...)".
 #     A commit made with this hook skipped is still caught when it is pushed (pre-push, "plan change in pushed range").
 #   B the current t/ branch. `git branch -m/-M` and `-c/-C` create a t/<n>-<slug> branch with no reference-transaction
-#     line for it (git 2.53, measured in Task 5), so the claim is checked again here, before any commit lands on it.
+#     line for it (git 2.53, measured in Task 5), so the claim is checked again here, before a `git commit` lands on
+#     it. Only `git commit` runs pre-commit: `merge`, `cherry-pick`, `am` and `rebase` make commits without it, so
+#     check B is advisory and pre-push (rule 6, the claim on the remote) is the authority (final review M10).
 #     The current branch is read from <git dir>/HEAD without a fork (_gk_head_ref); a non-t branch or a detached HEAD
 #     makes no git call. For refs/heads/t/* (any case): scope = some managed remote (gk_managed_remotes, as in
 #     reference-transaction rule 3; none -> allow); a session id is required and a latched session commits nothing;

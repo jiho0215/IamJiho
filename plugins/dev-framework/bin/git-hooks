@@ -51,7 +51,7 @@ _dir_hash() {
 }
 
 # _verify <dir>: sets REASON; returns 0 ok, 5 not.
-# git-hooks-verify.sh runs this on EVERY agent Bash call that mentions git, under a 5 s budget, so it forks a
+# git-hooks-verify.sh runs this on EVERY agent Bash call that mentions git, under its 7 s budget (VF_BUDGET_MS), so it forks a
 # fixed handful of processes (one cygpath, one `git hash-object` over every file, one cat + one hash-object for the
 # dir hash) instead of a few per file; the checks and their order are unchanged.
 _verify() {
