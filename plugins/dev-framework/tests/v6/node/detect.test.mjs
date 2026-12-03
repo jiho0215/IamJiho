@@ -222,3 +222,21 @@ test('dt_d2_many_pages_completes: 60 all-recent pages are not a 50-page crash; a
   const f = detect.run({ config: CONFIG, gh: fakeGh(routes).gh, now: NOW }).findings;
   assert.deepEqual(f, []);
 });
+
+// final review M5: D1 / D3 inspect the plan repo's DEFAULT branch, the one pre-push protects (plan.default, else main;
+// bin/git-hooks managed.tsv), never plan.branch. Before the fix this world queried sha=plan-work and found nothing.
+test('dt_plan_repo_default_not_plan_branch', () => {
+  const cfg = { ...CONFIG, plan: { repo: 'acme/plan', path: 'docs/plan', branch: 'plan-work' }, repos: { 'acme-api': CONFIG.repos['acme-api'] } };
+  const routes = (def) => world({
+    'GET repos/acme/plan/git/matching-refs/heads/t/': [],
+    [`GET repos/acme/plan/commits?sha=${def}&since=${SINCE}`]: [{ sha: 'q1', commit: { message: 'pushed straight to the default' } }],
+    'GET repos/acme/plan/commits/q1/pulls': [],
+  });
+  const a = detect.run({ config: cfg, gh: fakeGh(routes('main')).gh, now: NOW }).findings;
+  assert.deepEqual(a.map((x) => [x.kind, x.repo, x.sha]), [['direct-default-commit', 'acme/plan', 'q1']]);
+  assert.match(a[0].detail, / on main /);
+  const cfg2 = { ...cfg, plan: { ...cfg.plan, default: 'trunk' } };
+  const b = detect.run({ config: cfg2, gh: fakeGh(routes('trunk')).gh, now: NOW }).findings;
+  assert.deepEqual(b.map((x) => [x.kind, x.sha]), [['direct-default-commit', 'q1']]);
+  assert.match(b[0].detail, / on trunk /);
+});

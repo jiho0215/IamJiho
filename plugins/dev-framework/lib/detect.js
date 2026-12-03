@@ -10,12 +10,14 @@ const GATE_CONTEXT = 'devfw/merge-gate';
 const MAX_COMMITS = 200;
 const lc = (s) => String(s || '').toLowerCase();
 
-// The managed repos: every configured repo plus the plan repo (once, however its name is cased).
+// The managed repos: every configured repo plus the plan repo (once, however its name is cased). The plan repo's
+// default branch is plan.default, else main: the branch the pre-push hook protects (bin/git-hooks managed.tsv), not
+// plan.branch, which is where the plan lives (final review M5).
 function managedRepos(config) {
   const out = []; const seen = new Set();
   const add = (github, def) => { if (github && !seen.has(lc(github))) { seen.add(lc(github)); out.push({ github, default: def }); } };
   for (const r of Object.values(config.repos || {})) add(r.github, r.default);
-  add(config.plan.repo, config.plan.branch);
+  add(config.plan.repo, config.plan.default || 'main');
   return out;
 }
 
