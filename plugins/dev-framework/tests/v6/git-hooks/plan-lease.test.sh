@@ -79,7 +79,10 @@ jq -e '.hook == "pre-commit" and .repo == "acme/core" and .session == "s1"
 # (final review C2, git-hook half) the lease check reads the INSTALL's config, never the caller's env: a non-holder
 # whose DEVFW_CONFIG names another plan.path / plan.branch, whose START-HERE line carries the non-holder's own token,
 # is still blocked; and `git -c` config of the command (here an insteadOf that sends lease's fetch to a bare repo whose
-# lease line is the non-holder's) does not reach bin/lease. Both committed before the fix.
+# lease line is the non-holder's) does not reach bin/lease. The first committed before the fix (mutation-verified).
+# The second does NOT discriminate the GIT_CONFIG_PARAMETERS clause here (a command-scope insteadOf of equal length
+# loses to CORE's local one, so the row is green with the clause removed); git-lib.test.sh gl_lease_env_pinned carries
+# that clause. It stays as a behaviour row for the attempt.
 g clone -q "$TMP/core.git" "$TMP/fk" 2>/dev/null || fx_die "clone fk"
 mkdir -p "$TMP/fk/fake"
 printf 'orchestrator: %s \302\267 fake \302\267 since 2026-11-19T00:00:00Z\n' "$NOTHOLDER" > "$TMP/fk/fake/START-HERE.md"

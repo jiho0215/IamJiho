@@ -56,6 +56,20 @@ R=$(bash -c "$LIBS; gk_init pre-push '$HKD'; gk_default_of acme/api; gk_default_
 trunk
 main" ] && ok gl_default_of || fail "gl_default_of: $R"
 
+# gl_lease_env_pinned (final review C2, carried line 30): gk_lease_check runs bin/lease with DEVFW_CONFIG = the
+# install's config (GK_CONFIG, from scope.env) and with no GIT_CONFIG_PARAMETERS, whatever the caller exported. A stub
+# lease records the env it got. (plan-lease.test.sh pc_command_config_scrubbed cannot discriminate the
+# GIT_CONFIG_PARAMETERS clause in that fixture: a command-scope insteadOf of equal length loses to the local one.)
+mkdir -p "$TMP/stubbin"
+printf '#!/bin/bash\nprintf "cfg=%%s|gcp=%%s\\n" "${DEVFW_CONFIG-unset}" "${GIT_CONFIG_PARAMETERS-unset}" > "%s"\nexit 0\n' "$(mp "$TMP/lease.env")" > "$TMP/stubbin/lease"
+chmod +x "$TMP/stubbin/lease"
+WANTCFG=$(sed -n 's/^DEVFW_HK_CONFIG=//p' "$HK/scope.env" | tr -d '\r')
+rm -f "$TMP/lease.env"
+gl "export DEVFW_CONFIG=/evil/c.json GIT_CONFIG_PARAMETERS=\"'url.x.insteadof'='y'\"; GK_BIN='$TMP/stubbin'; gk_lease_check '' acme/core ''; echo rc=\$?"
+GOT=$(tr -d '\r' < "$TMP/lease.env" 2>/dev/null)
+[ "$R" = "0|rc=0" ] && [ -n "$WANTCFG" ] && [ "$GOT" = "cfg=$WANTCFG|gcp=unset" ] && ok gl_lease_env_pinned \
+  || fail "gl_lease_env_pinned: $R; lease saw '$GOT', want 'cfg=$WANTCFG|gcp=unset'"
+
 # gl_session: a valid DEVFW_SESSION_ID is GK_SESSION; an invalid or missing one is empty
 R=$(DEVFW_SESSION_ID=s-1_A bash -c "$LIBS; gk_init pre-push '$HK'; echo \"[\$GK_SESSION]\"" 2>&1 | tr -d '\r')
 [ "$R" = "[s-1_A]" ] || fail "gl_session valid: $R"
