@@ -4,6 +4,12 @@ All notable changes to the `dev-framework` plugin.
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
 
+## [5.0.2] - 2026-12-18
+
+### Changed
+
+- Shortened the `description` frontmatter of `spike`, `implement` and `testbuilder` (about 4,050 → 1,210 characters in total). The description is loaded into every session's skill listing, so its length is paid at the start of each session whether or not the skill runs. The removed detail (phase lists, review iteration counts, hash-lock mechanics, duplicate trigger phrases) is still in each `SKILL.md` body, which is read when the skill is invoked.
+
 ## [5.0.1] - 2026-07-16
 
 ### Fixed
