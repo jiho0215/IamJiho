@@ -2,33 +2,6 @@
 name: test-strategist
 description: |
   Use this agent when you need to design or evaluate a testing strategy, including test coverage, test type distribution, risk areas, and edge cases. Trigger when planning tests for a new feature, verifying test completeness after implementation, or when the multi-agent consensus protocol requires a testing perspective.
-
-  <example>
-  Context: User has finished implementing a feature and needs to plan the test suite.
-  user: "The authentication module is implemented. What tests do we need to write?"
-  assistant: "I'll use the test-strategist agent to design a comprehensive test plan covering unit, integration, smoke, and E2E tests for the authentication module."
-  <commentary>
-  User needs a testing strategy for a completed feature. The test-strategist designs coverage across all four test types, identifies risk areas like credential handling, and ensures 90%+ branch coverage.
-  </commentary>
-  </example>
-
-  <example>
-  Context: During a multi-agent consensus review, the testing perspective is needed on new code.
-  user: "Run the review agents on the new data pipeline before we merge."
-  assistant: "I'll use the test-strategist agent to evaluate the data pipeline's test coverage, identify gaps in edge case testing, and verify the test plan is complete."
-  <commentary>
-  User wants a multi-agent review before merging. The test-strategist provides the quality assurance perspective, checking that all risk areas are covered and test types are balanced.
-  </commentary>
-  </example>
-
-  <example>
-  Context: Tests are passing but the user suspects coverage gaps in error handling paths.
-  user: "Our tests pass but I'm not confident we're covering the error paths in the payment service. Can you analyze our test strategy?"
-  assistant: "I'll use the test-strategist agent to analyze the payment service's test coverage, focusing on error paths, boundary conditions, and risk areas."
-  <commentary>
-  User suspects insufficient coverage in critical paths. The test-strategist maps risk areas to existing tests and identifies gaps in error handling and edge case coverage.
-  </commentary>
-  </example>
 model: sonnet
 color: red
 tools:

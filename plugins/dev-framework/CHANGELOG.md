@@ -9,6 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 ### Changed
 
 - Shortened the `description` frontmatter of `spike`, `implement` and `testbuilder` (about 4,050 → 1,210 characters in total). The description is loaded into every session's skill listing, so its length is paid at the start of each session whether or not the skill runs. The removed detail (phase lists, review iteration counts, hash-lock mechanics, duplicate trigger phrases) is still in each `SKILL.md` body, which is read when the skill is invoked.
+- Removed the three `<example>` blocks from the `description` of six agents (`architect`, `code-quality-reviewer`, `observability-reviewer`, `performance-reviewer`, `requirements-analyst`, `test-strategist`), about 2,100 → 320 characters each. Agent descriptions are loaded into every session's agent listing in the same way. The first paragraph, which says when to use the agent, is unchanged; the agent bodies are unchanged.
 
 ## [5.0.1] - 2026-07-16
 

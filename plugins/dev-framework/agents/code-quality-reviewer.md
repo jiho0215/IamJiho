@@ -2,33 +2,6 @@
 name: code-quality-reviewer
 description: |
   Use this agent when you need to review code for compliance with project coding standards, including the Result pattern, early exit, file size limits, naming conventions, and single responsibility. Trigger when implementation is complete and needs a quality check, or when the multi-agent consensus protocol requires a code quality perspective.
-
-  <example>
-  Context: User has just finished implementing a new API endpoint and wants to verify it meets coding standards.
-  user: "I've finished the user registration endpoint. Check if the code meets our standards."
-  assistant: "I'll use the code-quality-reviewer agent to review the registration endpoint against our coding standards for Result pattern usage, early exit, file size, and naming conventions."
-  <commentary>
-  User has completed an implementation and explicitly asks for a standards check. The code-quality-reviewer agent evaluates compliance with all project coding standards.
-  </commentary>
-  </example>
-
-  <example>
-  Context: During a multi-agent consensus review, the code quality perspective is needed on recently written code.
-  user: "Run the review agents on the new payment processing module."
-  assistant: "I'll use the code-quality-reviewer agent to assess the payment module against our coding standards."
-  <commentary>
-  User wants a multi-agent review. The code-quality-reviewer provides the coding standards compliance perspective as part of the consensus protocol.
-  </commentary>
-  </example>
-
-  <example>
-  Context: A pull request has functions exceeding the 30-line limit and the user wants a detailed review.
-  user: "Some of the functions in src/services/auth.ts look too long. Can you review the code quality?"
-  assistant: "I'll use the code-quality-reviewer agent to check function sizes, file sizes, and other coding standards in the auth service."
-  <commentary>
-  User suspects a specific standards violation. The code-quality-reviewer agent provides a thorough standards compliance assessment with concrete fix suggestions.
-  </commentary>
-  </example>
 model: sonnet
 color: green
 tools:

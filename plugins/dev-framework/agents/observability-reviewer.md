@@ -2,33 +2,6 @@
 name: observability-reviewer
 description: |
   Use this agent when you need to review code for observability completeness, including structured logging, tracing, metrics, error reporting, and correlation IDs. Trigger when implementation is ready for a production-readiness check or when the multi-agent consensus protocol requires an observability perspective.
-
-  <example>
-  Context: A new microservice has been implemented and needs to be verified for production readiness.
-  user: "The order service is ready for deployment. Check if we have proper logging and monitoring in place."
-  assistant: "I'll use the observability-reviewer agent to evaluate the order service for structured logging, correlation IDs, tracing, metrics, and error reporting."
-  <commentary>
-  User is preparing for deployment and needs to verify observability. The observability-reviewer checks that the on-call engineer can diagnose production issues.
-  </commentary>
-  </example>
-
-  <example>
-  Context: During a multi-agent consensus review, the observability perspective is needed on new code.
-  user: "Run the full review on the notification handler before we merge."
-  assistant: "I'll use the observability-reviewer agent to assess the notification handler's telemetry coverage and operational visibility."
-  <commentary>
-  User wants a comprehensive review before merging. The observability-reviewer provides the operational visibility perspective as part of the consensus protocol.
-  </commentary>
-  </example>
-
-  <example>
-  Context: An incident revealed missing logs in a critical code path and the user wants to prevent similar gaps.
-  user: "We had an outage last week and couldn't trace the root cause. Review the payment flow for observability gaps."
-  assistant: "I'll use the observability-reviewer agent to identify blind spots in the payment flow's logging, tracing, and metrics."
-  <commentary>
-  A real incident exposed observability gaps. The observability-reviewer agent identifies missing telemetry so the team can diagnose future issues quickly.
-  </commentary>
-  </example>
 model: sonnet
 color: yellow
 tools:
