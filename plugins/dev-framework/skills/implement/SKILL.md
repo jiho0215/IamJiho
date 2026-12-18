@@ -2,21 +2,10 @@
 name: implement
 version: 2.0.0
 description: |
-  Pure execution skill. Takes an APPROVED freeze doc produced by /spike and runs three
-  execution phases — E1 Execute → E2 Verify → E3 Finalize — to produce a reviewed,
-  rigorously-tested PR. No planning, no requirements gathering: every design decision
-  is read-only from the freeze doc (hash-locked) and src/** edits remain gated until
-  startup verifies status APPROVED, approvedHash matches, and §11 Prerequisites are
-  merged. TDD throughout; multi-agent consensus review at E1 and E2 (10 max iterations,
-  2 consecutive zeros to exit). Single user gate (GATE 2 at end of E3) is always
-  interactive. Operates against the same epic-scoped event log as /spike, so wake()
-  returns cross-skill state in one call.
-
-  Use whenever a freeze doc is ready to ship. If you don't have a freeze-doc-path,
-  run /spike story <ticket> (or /spike <epic>) first. Trigger on: '/implement',
-  '/implement <freeze-doc-path>', 'execute this ticket', 'run the freeze doc',
-  'ship this freeze doc', 'implement this story', 'take this freeze doc and ship it',
-  '/implement --from N <freeze-doc-path>', '/implement --status <freeze-doc-path>'.
+  Execute an APPROVED freeze doc from /spike into a reviewed, tested PR
+  (E1 Execute → E2 Verify → E3 Finalize). No planning: with no freeze doc, run /spike first.
+  Trigger on: '/implement [--from N | --status] <freeze-doc-path>', 'execute this ticket',
+  'run this freeze doc', 'ship this freeze doc', 'implement this story'.
 ---
 
 # `/implement` — Pure Execution Skill (v2)

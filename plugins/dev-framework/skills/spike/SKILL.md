@@ -2,21 +2,11 @@
 name: spike
 version: 3.0.0
 description: |
-  Universal planning skill across all ticket levels: Epic (multi-ticket decomposition),
-  Story (single-ticket freeze doc), and Research (investigation that doesn't ship code).
-  Dispatches the research-investigator agent for any blocking investigation — external
-  docs, internal codebase, empirical testing, user collaboration, behavioral observation.
-  Owns freeze-doc creation and the GATE 1 approval handshake that unlocks /implement.
-  Operates in seven shared phase building blocks (P1 Scope → P2 Investigate → P3 Decompose →
-  P4 Spec → P5 Review → P6 Approve → P7 Retro), with each mode skipping the phases that
-  don't apply (Story skips P3; Research skips P3 and P5). Supports `/spike --revisit`
-  for verification-failure recovery against an immutable approved freeze doc.
-
-  Use whenever the user wants to plan engineering work at any size; /implement is the
-  pure-execution complement that consumes the freeze doc spike produces. Trigger on:
-  '/spike', 'plan this', 'plan this epic', 'decompose this feature', 'break this into
-  tickets', 'research spike', 'investigate', 'spec this story', 'I need to research X',
-  'freeze doc', 're-spike', '--revisit', 'verification failed re-plan'.
+  Plan engineering work at any size: Epic (decompose into tickets), Story (single-ticket
+  freeze doc), or Research (investigation, no code). Owns the freeze doc and the GATE 1
+  approval that unlocks /implement; `--revisit` re-plans after a verification failure.
+  Trigger on: '/spike', 'plan this', 'break this into tickets', 'research spike',
+  'investigate', 'spec this story', 'freeze doc', 're-spike'.
 ---
 
 # `/spike` — Universal Planning Skill (v3)
